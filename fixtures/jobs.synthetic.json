@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "jobs": [
+    {
+      "id": "northstar-platform-001",
+      "title": "Platform Engineer",
+      "company": "Northstar Systems",
+      "location": "San Francisco, California, United States",
+      "country": "United States",
+      "url": "https://jobs.example.test/northstar/platform-engineer",
+      "description": "Northstar Systems is seeking a Platform Engineer to improve developer-facing services. The role builds TypeScript and Node.js systems, maintains PostgreSQL services, and improves Docker-based deployment automation on AWS. Candidates collaborate on operational documentation, service reliability, and practical platform tooling. This synthetic listing exists solely for CareerOps tests and demonstrations.",
+      "skills": ["TypeScript", "Node.js", "PostgreSQL", "Docker", "AWS"],
+      "remote": true,
+      "employmentType": "full-time",
+      "sponsorship": "not-specified",
+      "salaryMinUsd": 155000
+    },
+    {
+      "id": "lumen-data-002",
+      "title": "Senior Data Analyst",
+      "company": "Lumen Civic Lab",
+      "location": "New York, New York, United States",
+      "country": "US",
+      "url": "https://jobs.example.test/lumen/senior-data-analyst",
+      "description": "Lumen Civic Lab is hiring a Senior Data Analyst to support public-interest reporting. The role uses SQL, Python, PostgreSQL, and stakeholder communication to maintain trustworthy metrics. This is synthetic public-style data for local CareerOps matching and does not represent an open position.",
+      "skills": ["SQL", "Python", "PostgreSQL"],
+      "remote": false,
+      "employmentType": "full-time",
+      "sponsorship": "not-specified",
+      "salaryMinUsd": 145000
+    },
+    {
+      "id": "maple-platform-003",
+      "title": "Platform Engineer",
+      "company": "Maple Networks",
+      "location": "Toronto, Ontario, Canada",
+      "country": "Canada",
+      "url": "https://jobs.example.test/maple/platform-engineer",
+      "description": "Maple Networks is looking for a Platform Engineer with TypeScript, Node.js, Docker, AWS, and Kubernetes experience. This synthetic record intentionally represents a non-US role so the US-only constraint can be tested transparently.",
+      "skills": ["TypeScript", "Node.js", "Docker", "AWS", "Kubernetes"],
+      "remote": true,
+      "employmentType": "full-time",
+      "sponsorship": "available",
+      "salaryMinUsd": 160000
+    }
+  ]
+}

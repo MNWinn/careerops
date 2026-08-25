@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "fullName": "Avery Example",
+    "email": "avery.example@example.test",
+    "city": "San Francisco",
+    "state": "California"
+  },
+  "target": {
+    "roles": ["Platform Engineer", "Developer Experience Engineer"],
+    "locations": ["California", "Washington", "New York", "United States"]
+  },
+  "skills": ["TypeScript", "Node.js", "PostgreSQL", "Docker", "AWS", "Kubernetes", "Git"],
+  "experience": [
+    {
+      "company": "Example Cooperative",
+      "title": "Infrastructure Engineer",
+      "highlights": [
+        "Maintained internal developer services with documented operating procedures.",
+        "Built deployment checks for a multi-team TypeScript service."
+      ],
+      "skills": ["TypeScript", "Node.js", "PostgreSQL", "Docker", "AWS"]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "platform-delivery",
+      "claim": "Delivered a TypeScript service deployment workflow with documented operational checks.",
+      "source": "Synthetic portfolio case study, Platform Delivery",
+      "tags": ["TypeScript", "Node.js", "Docker", "AWS"]
+    },
+    {
+      "id": "data-reliability",
+      "claim": "Maintained PostgreSQL-backed service reliability runbooks for an internal platform.",
+      "source": "Synthetic experience record, Example Cooperative",
+      "tags": ["PostgreSQL", "Kubernetes", "Git"]
+    }
+  ],
+  "preferences": {
+    "remote": "preferred",
+    "employmentTypes": ["full-time"],
+    "minimumSalaryUsd": 140000
+  },
+  "constraints": {
+    "usOnly": true,
+    "workAuthorization": "authorized-us",
+    "allowedStates": ["California", "Washington", "New York"]
+  }
+}

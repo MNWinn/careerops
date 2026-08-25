@@ -1,0 +1,48 @@
+{
+  "name": "careerops",
+  "version": "0.1.0",
+  "description": "A local-first, evidence-grounded US job-search toolkit.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": false,
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "careerops": "./dist/bin.js"
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md",
+    "DATA_HANDLING.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true});require('fs').rmSync('dist-test',{recursive:true,force:true})\"",
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint src test scripts --max-warnings=0",
+    "sync:skills": "node scripts/sync-skills.mjs",
+    "check:skills": "node scripts/sync-skills.mjs --check",
+    "check": "npm run check:skills && npm run lint && npm run typecheck && npm test && npm run verify:fixtures",
+    "test": "npm run build && npm run build:test && node scripts/run-tests.mjs",
+    "verify:fixtures": "npm run build && node scripts/verify-fixtures.mjs",
+    "start": "npm run build && node scripts/run-with-sqlite.mjs dist/bin.js",
+    "prepublishOnly": "npm run sync:skills && npm run lint && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.28.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.28.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.34.0"
+  }
+}

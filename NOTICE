@@ -1,0 +1,6 @@
+CareerOps
+Copyright 2025 CareerOps contributors
+
+This product includes no required third-party runtime service. It uses Node.js built-in APIs, including node:sqlite, at runtime.
+
+CareerOps is distributed under the Apache License, Version 2.0. See LICENSE.

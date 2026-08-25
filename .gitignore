@@ -1,0 +1,50 @@
+# Dependencies and build output
+node_modules/
+dist/
+dist-test/
+coverage/
+.nyc_output/
+.eslintcache
+*.tgz
+
+# Local CareerOps workspaces and SQLite ledgers (PII must never be checked in)
+careerops-workspace/
+workspace/
+workspaces/
+.careerops/
+careerops.sqlite
+careerops.sqlite-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+packets/
+archives/
+profiles/
+
+# Common accidental job-seeker artifacts at the checkout root
+/profile.json
+/profile-*.json
+/resume.*
+/cv.*
+/cover-letter.*
+/jobs.json
+/job-export*.json
+/applications/
+
+# Secrets, local configuration, and certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs and operating-system files
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db

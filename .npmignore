@@ -1,0 +1,10 @@
+test/
+fixtures/
+docs/
+.github/
+.claude/
+.agents/
+scripts/
+*.sqlite
+*.sqlite-*
+.env*
