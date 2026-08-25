@@ -3,6 +3,7 @@ import test from "node:test";
 import { join } from "node:path";
 
 import { runApply } from "../src/apply.js";
+import { CareerOpsError } from "../src/errors.js";
 import { normalizeFixtureJob } from "../src/jobs.js";
 import { Ledger } from "../src/ledger.js";
 import { validateJobFile, validateProfile } from "../src/validation.js";
@@ -46,6 +47,30 @@ test("opening a pre-Greenhouse ledger initializes new immutable tables without b
   } finally {
     ledger.close();
     await removeTemporaryWorkspace(root);
+  }
+});
+
+test("optional ledger lookups normalize no-row behavior across supported node:sqlite versions", async () => {
+  const workspace = await temporaryWorkspace();
+  const ledger = new Ledger(join(workspace, "careerops.sqlite"));
+  try {
+    assert.throws(
+      () => ledger.getActiveProfile(),
+      (error: unknown) => error instanceof CareerOpsError && error.code === "PROFILE_REQUIRED",
+    );
+    assert.equal(ledger.getJobSnapshotById("job_missing"), undefined);
+    assert.equal(ledger.getLatestJobSnapshotBySourceKey("greenhouse:missing:1"), undefined);
+    assert.equal(ledger.getMatchForSnapshot("profile_missing", "job_missing"), undefined);
+    assert.equal(ledger.getApplicationPacket("packet_missing"), undefined);
+    assert.equal(ledger.getGreenhouseFormSnapshot("form_00000000-0000-0000-0000-000000000000"), undefined);
+    assert.equal(ledger.getGreenhouseManifest("manifest_00000000-0000-0000-0000-000000000000"), undefined);
+    assert.equal(ledger.getGreenhouseConsent("consent_00000000-0000-0000-0000-000000000000"), undefined);
+    assert.equal(ledger.getGreenhouseAttemptByConsent("consent_00000000-0000-0000-0000-000000000000"), undefined);
+    assert.equal(ledger.getGreenhouseAttemptById("attempt_00000000-0000-0000-0000-000000000000"), undefined);
+    assert.equal(ledger.getGreenhouseOutcome("attempt_00000000-0000-0000-0000-000000000000"), undefined);
+  } finally {
+    ledger.close();
+    await removeTemporaryWorkspace(workspace);
   }
 });
 

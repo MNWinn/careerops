@@ -27,6 +27,18 @@ import { validateProfile } from "./validation.js";
 
 type SqlRow = Record<string, unknown>;
 
+/**
+ * Node 22.5's experimental node:sqlite returns an object whose selected columns
+ * are all null for a no-row StatementSync.get(), while newer Node versions
+ * return undefined. Normalize that provider difference at every optional lookup.
+ */
+function isAbsentOptionalRow(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const values = Object.values(value);
+  return values.length > 0 && values.every((entry) => entry === null);
+}
+
 function asRow(value: unknown, subject: string): SqlRow {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return value as SqlRow;
@@ -575,7 +587,7 @@ export class Ledger {
 
   public getActiveProfile(): ProfileVersion {
     const activeRow = this.db.prepare("SELECT value FROM metadata WHERE key = ?").get("active_profile_version_id");
-    if (activeRow === undefined) {
+    if (isAbsentOptionalRow(activeRow)) {
       throw new CareerOpsError(
         "PROFILE_REQUIRED",
         "No profile is available in this workspace. Run careerops setup with --profile first.",
@@ -590,7 +602,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, fingerprint, created_at, source_path, profile_json FROM profile_versions WHERE id = ?")
       .get(profileId);
-    if (row === undefined) {
+    if (isAbsentOptionalRow(row)) {
       throw new CareerOpsError("LEDGER_CORRUPT", "An application packet references a missing profile version.");
     }
     const record = asRow(row, "profile version");
@@ -750,7 +762,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, normalized_json, raw_json, created_at FROM job_snapshots WHERE id = ?")
       .get(jobSnapshotId);
-    return row === undefined ? undefined : this.jobSnapshotFromRow(row);
+    return isAbsentOptionalRow(row) ? undefined : this.jobSnapshotFromRow(row);
   }
 
   /** Use the existing source-key index rather than scanning all snapshots for a Greenhouse selector. */
@@ -760,7 +772,7 @@ export class Ledger {
         "SELECT id, normalized_json, raw_json, created_at FROM job_snapshots WHERE source_key = ? ORDER BY created_at DESC, id DESC LIMIT 1",
       )
       .get(sourceKey);
-    return row === undefined ? undefined : this.jobSnapshotFromRow(row);
+    return isAbsentOptionalRow(row) ? undefined : this.jobSnapshotFromRow(row);
   }
 
   public getMatchForSnapshot(profileVersionId: string, jobSnapshotId: string): MatchResult | undefined {
@@ -769,7 +781,7 @@ export class Ledger {
         "SELECT score, confidence, eligible, explanation_json FROM matches WHERE profile_version_id = ? AND job_snapshot_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
       )
       .get(profileVersionId, jobSnapshotId);
-    if (row === undefined) {
+    if (isAbsentOptionalRow(row)) {
       return undefined;
     }
     const record = asRow(row, "match");
@@ -785,7 +797,7 @@ export class Ledger {
 
   public getApplicationPacket(packetId: string): ApplicationPacket | undefined {
     const row = this.db.prepare("SELECT id, packet_json FROM application_packets WHERE id = ?").get(packetId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "application packet");
     const packet = asApplicationPacket(parseJson(requiredString(record, "packet_json", "application packet"), "application packet"));
     if (packet.packetId !== requiredString(record, "id", "application packet")) {
@@ -846,7 +858,7 @@ export class Ledger {
          FROM greenhouse_form_snapshots WHERE id = ?`,
       )
       .get(formSnapshotId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse form snapshot");
     const safetyStatus = requiredString(record, "safety_status", "greenhouse form snapshot");
     const policyVersion = requiredNumber(record, "policy_version", "greenhouse form snapshot");
@@ -919,7 +931,7 @@ export class Ledger {
          FROM greenhouse_manifests WHERE id = ?`,
       )
       .get(manifestId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse manifest");
     return {
       id: requiredString(record, "id", "greenhouse manifest"),
@@ -958,7 +970,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, manifest_id, expires_at, approval_reference, created_at FROM greenhouse_consents WHERE id = ?")
       .get(consentId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse consent");
     return {
       id: requiredString(record, "id", "greenhouse consent"),
@@ -1000,7 +1012,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, consent_id, manifest_id, target_reference, created_at FROM greenhouse_attempts WHERE consent_id = ?")
       .get(consentId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse attempt");
     return {
       id: requiredString(record, "id", "greenhouse attempt"),
@@ -1015,7 +1027,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, consent_id, manifest_id, target_reference, created_at FROM greenhouse_attempts WHERE id = ?")
       .get(attemptId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse attempt");
     return {
       id: requiredString(record, "id", "greenhouse attempt"),
@@ -1051,7 +1063,7 @@ export class Ledger {
     const row = this.db
       .prepare("SELECT id, attempt_id, outcome, http_status_class, receipt_reference, created_at FROM greenhouse_outcomes WHERE attempt_id = ?")
       .get(attemptId);
-    if (row === undefined) return undefined;
+    if (isAbsentOptionalRow(row)) return undefined;
     const record = asRow(row, "greenhouse outcome");
     const outcome = requiredString(record, "outcome", "greenhouse outcome");
     if (outcome !== "server-accepted" && outcome !== "server-rejected" && outcome !== "submitted-unknown") {
