@@ -198,6 +198,10 @@ test("failed packet staging removes archives and packet files before any applica
         databasePath: join(root, "careerops.sqlite"),
         packetsPath: packetPathThatIsAFile,
         archivesPath: archiveDirectory,
+        submissionsPath: join(root, "submissions"),
+        submissionFormsPath: join(root, "submissions", "forms"),
+        submissionManifestsPath: join(root, "submissions", "manifests"),
+        submissionConsentsPath: join(root, "submissions", "consents"),
       }, "Platform Engineer"),
     );
 
@@ -231,6 +235,10 @@ test("a failed ledger write compensates promoted packet artifacts", async () => 
         databasePath: join(root, "careerops.sqlite"),
         packetsPath: packetDirectory,
         archivesPath: archiveDirectory,
+        submissionsPath: join(root, "submissions"),
+        submissionFormsPath: join(root, "submissions", "forms"),
+        submissionManifestsPath: join(root, "submissions", "manifests"),
+        submissionConsentsPath: join(root, "submissions", "consents"),
       }, "Platform Engineer"),
       /forced ledger failure/u,
     );

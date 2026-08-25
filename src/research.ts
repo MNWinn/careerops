@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 
 import type { JobSnapshot, MatchResult, NormalizedJob, ProfileVersion } from "./domain.js";
-import { fetchGreenhouseBoard, normalizeFixtureJob, normalizeGreenhouseBoard, sourceRecordForJob } from "./jobs.js";
+import { fetchGreenhouseBoard, greenhouseRawJobs, normalizeFixtureJob, normalizeGreenhouseBoard, sourceRecordForJob } from "./jobs.js";
 import type { Ledger } from "./ledger.js";
 import { scoreJob } from "./matching.js";
 import { cleanPlainText, truncate } from "./utils.js";
@@ -36,7 +36,9 @@ export async function runResearch(ledger: Ledger, source: ResearchSource): Promi
   } else {
     const payload = await fetchGreenhouseBoard(source.boardToken);
     normalized = normalizeGreenhouseBoard(source.boardToken, payload);
-    rawRecords = normalized.map(sourceRecordForJob);
+    // Preserve the original public API records so a later Greenhouse form
+    // inspection is bound to the researched source, not a reconstructed view.
+    rawRecords = greenhouseRawJobs(payload);
   }
 
   const snapshots = ledger.createJobSnapshots(

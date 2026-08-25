@@ -7,6 +7,8 @@ import { assessLocation } from "./location.js";
 import { canonicalPublicSourceUrl } from "./url-safety.js";
 import { cleanPlainText, hashJson, hashText, normalizeText, nowIso, truncate, uniqueStrings } from "./utils.js";
 
+const MAX_GREENHOUSE_BOARD_RESPONSE_BYTES = 1_000_000;
+
 const SKILL_LEXICON = [
   "TypeScript",
   "JavaScript",
@@ -170,9 +172,38 @@ function greenhouseDepartments(record: Record<string, unknown>): string[] {
   });
 }
 
+/** Validate only the token grammar documented for a public Greenhouse board URL. */
+export function validateGreenhouseBoardToken(boardToken: string): string {
+  if (!/^[a-zA-Z0-9_-]{1,100}$/u.test(boardToken)) {
+    throw new CareerOpsError("INVALID_ARGUMENT", "--greenhouse must be a simple public Greenhouse board token.");
+  }
+  return boardToken;
+}
+
+/** Greenhouse job-post IDs are decimal IDs in the documented Job Board API path. */
+export function validateGreenhouseJobId(jobId: string): string {
+  if (!/^[1-9][0-9]{0,18}$/u.test(jobId)) {
+    throw new CareerOpsError("INVALID_ARGUMENT", "--job-id must be a positive Greenhouse job-post ID.");
+  }
+  return jobId;
+}
+
+/** Keep the established spelling/casing so existing local snapshots remain addressable. */
+export function greenhouseSourceKey(boardToken: string, jobId: string): string {
+  return `greenhouse:${validateGreenhouseBoardToken(boardToken)}:${validateGreenhouseJobId(jobId)}`;
+}
+
+export function parseGreenhouseSourceKey(sourceKey: string): { boardToken: string; jobId: string } | undefined {
+  const matched = /^greenhouse:([a-zA-Z0-9_-]{1,100}):([1-9][0-9]{0,18})$/u.exec(sourceKey);
+  if (matched?.[1] === undefined || matched[2] === undefined) return undefined;
+  return { boardToken: matched[1], jobId: matched[2] };
+}
+
 function greenhouseId(record: Record<string, unknown>): string | undefined {
   const id = record.id;
-  if (typeof id === "number" && Number.isFinite(id)) {
+  // JSON numbers above Number.MAX_SAFE_INTEGER have already lost identity and
+  // must never be converted into a job-post path segment.
+  if (typeof id === "number" && Number.isSafeInteger(id)) {
     return String(id);
   }
   return typeof id === "string" ? stringValue(id) : undefined;
@@ -190,18 +221,56 @@ function greenhousePublicUrl(value: string | undefined, boardToken: string, inde
   }
 }
 
+function hasJsonContentType(response: Response): boolean {
+  const contentType = response.headers.get("content-type")?.trim();
+  return contentType !== undefined && /^application\/(?:[a-z0-9!#$&^_.+-]+\+)?json(?:\s*;|$)/iu.test(contentType);
+}
+
+async function readBoundedGreenhouseBoardJson(response: Response): Promise<unknown> {
+  const header = response.headers.get("content-length");
+  if (header !== null && /^[0-9]+$/u.test(header) && Number(header) > MAX_GREENHOUSE_BOARD_RESPONSE_BYTES) {
+    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an oversized public-board response.");
+  }
+  if (response.body === null) {
+    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an unreadable public-board response.");
+  }
+  try {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > MAX_GREENHOUSE_BOARD_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an oversized public-board response.");
+      }
+      chunks.push(next.value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  } catch (cause) {
+    if (cause instanceof CareerOpsError) throw cause;
+    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an unreadable public-board response.");
+  }
+}
+
 /**
  * Fetch only Greenhouse's documented public board endpoint. No credentials,
  * session cookies, login automation, or generalized job-board scraping occurs.
  */
-export async function fetchGreenhouseBoard(boardToken: string): Promise<unknown> {
-  if (!/^[a-zA-Z0-9_-]{1,100}$/u.test(boardToken)) {
-    throw new CareerOpsError("INVALID_ARGUMENT", "--greenhouse must be a simple public Greenhouse board token.");
-  }
-  const endpoint = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(boardToken)}/jobs?content=true`;
+export async function fetchGreenhouseBoard(boardToken: string, fetchImplementation: typeof fetch = fetch): Promise<unknown> {
+  const safeBoardToken = validateGreenhouseBoardToken(boardToken);
+  const endpoint = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(safeBoardToken)}/jobs?content=true`;
   let response: Response;
   try {
-    response = await fetch(endpoint, {
+    response = await fetchImplementation(endpoint, {
       headers: {
         Accept: "application/json",
         "User-Agent": "CareerOps/0.1 (public-board research only)",
@@ -210,40 +279,44 @@ export async function fetchGreenhouseBoard(boardToken: string): Promise<unknown>
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
-  } catch (cause) {
+  } catch {
     throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Could not reach Greenhouse's public board API.", {
-      boardToken,
-      cause: cause instanceof Error ? cause.message : "network error",
+      boardToken: safeBoardToken,
     });
   }
-  if (!response.ok) {
+  if (!response.ok || response.redirected || response.status >= 300 && response.status < 400) {
     throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse's public board API did not return jobs for that token.", {
-      boardToken,
+      boardToken: safeBoardToken,
       status: response.status,
     });
   }
-  try {
-    return (await response.json()) as unknown;
-  } catch {
-    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an unreadable public-board response.", {
-      boardToken,
+  if (!hasJsonContentType(response)) {
+    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse's public board API did not return JSON.", {
+      boardToken: safeBoardToken,
     });
   }
+  return readBoundedGreenhouseBoardJson(response);
+}
+
+/** Return original public board records so snapshots preserve the actual source response. */
+export function greenhouseRawJobs(payload: unknown): unknown[] {
+  if (!isRecord(payload) || !Array.isArray(payload.jobs)) {
+    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse's public board response did not include a jobs array.");
+  }
+  return payload.jobs;
 }
 
 /** Normalize a Greenhouse public API response and reject malformed board payloads clearly. */
 export function normalizeGreenhouseBoard(boardToken: string, payload: unknown, fetchedAt = nowIso()): NormalizedJob[] {
-  if (!isRecord(payload) || !Array.isArray(payload.jobs)) {
-    throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse's public board response did not include a jobs array.", {
-      boardToken,
-    });
-  }
+  const safeBoardToken = validateGreenhouseBoardToken(boardToken);
+  const records = greenhouseRawJobs(payload);
 
   const jobs: NormalizedJob[] = [];
-  for (const [index, raw] of payload.jobs.entries()) {
+  const sourceKeys = new Set<string>();
+  for (const [index, raw] of records.entries()) {
     if (!isRecord(raw)) {
       throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an invalid job record.", {
-        boardToken,
+        boardToken: safeBoardToken,
         index,
       });
     }
@@ -251,7 +324,7 @@ export function normalizeGreenhouseBoard(boardToken: string, payload: unknown, f
     const title = recordString(raw, "title");
     if (id === undefined || title === undefined) {
       throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned a job without an ID or title.", {
-        boardToken,
+        boardToken: safeBoardToken,
         index,
       });
     }
@@ -259,14 +332,29 @@ export function normalizeGreenhouseBoard(boardToken: string, payload: unknown, f
     const description = truncate(htmlToText(contentHtml), 20_000);
     const location = greenhouseLocation(raw);
     const assessment = assessLocation(location);
-    const absoluteUrl = greenhousePublicUrl(recordString(raw, "absolute_url"), boardToken, index);
+    const absoluteUrl = greenhousePublicUrl(recordString(raw, "absolute_url"), safeBoardToken, index);
     const departmentText = greenhouseDepartments(raw).join(" ");
-    const sourceKey = `greenhouse:${boardToken}:${id}`;
+    let sourceKey: string;
+    try {
+      sourceKey = greenhouseSourceKey(safeBoardToken, id);
+    } catch {
+      throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned an invalid job-post ID.", {
+        boardToken: safeBoardToken,
+        index,
+      });
+    }
+    if (sourceKeys.has(sourceKey)) {
+      throw new CareerOpsError("GREENHOUSE_FETCH_FAILED", "Greenhouse returned duplicate job-post IDs for one board.", {
+        boardToken: safeBoardToken,
+        index,
+      });
+    }
+    sourceKeys.add(sourceKey);
     const employmentType = recordString(raw, "employment_type");
     const job: NormalizedJob = {
       id: sourceKey,
       title,
-      company: boardToken,
+      company: safeBoardToken,
       location,
       country: assessment.country,
       ...(assessment.usState === undefined ? {} : { usState: assessment.usState }),

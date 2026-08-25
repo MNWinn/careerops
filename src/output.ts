@@ -29,6 +29,6 @@ export function applySummary(result: ApplyResult): string {
     `Markdown packet: ${cleanPlainText(result.markdownPath)}`,
     `JSON packet: ${cleanPlainText(result.jsonPath)}`,
     `Archived job snapshot: ${cleanPlainText(result.archivePath)}`,
-    "No application was sent. Autofill/submit are intentionally deferred and would require explicit per-application consent.",
+    "No application was sent. Eligible Greenhouse packets may enter local public-form/consent review, but direct Greenhouse POST remains unavailable without an employer credential that CareerOps never accepts.",
   ].join("\n");
 }

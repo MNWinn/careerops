@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
 import type {
+  ApplicationPacket,
   ApplicationPacketRecord,
   AuditEvent,
   JobSnapshot,
@@ -11,7 +12,16 @@ import type {
   StoredEvidenceCard,
   StoredMatch,
 } from "./domain.js";
+import type {
+  StoredGreenhouseAttempt,
+  StoredGreenhouseConsent,
+  StoredGreenhouseFormSnapshot,
+  StoredGreenhouseManifest,
+  StoredGreenhouseOutcome,
+} from "./submission-types.js";
 import { CareerOpsError } from "./errors.js";
+import { validateGreenhouseBoardToken, validateGreenhouseJobId } from "./jobs.js";
+import { GREENHOUSE_FORM_POLICY_VERSION, GREENHOUSE_FORM_SAFETY_CATEGORIES } from "./submission-types.js";
 import { newId, nowIso, hashJson } from "./utils.js";
 import { validateProfile } from "./validation.js";
 
@@ -86,6 +96,128 @@ function asMatchResult(value: unknown): MatchResult {
   return value as MatchResult;
 }
 
+function asStringArray(value: unknown, subject: string): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new CareerOpsError("LEDGER_CORRUPT", `Ledger ${subject} is invalid.`);
+  }
+  return value;
+}
+
+const GREENHOUSE_CATEGORY_SET = new Set<string>(GREENHOUSE_FORM_SAFETY_CATEGORIES);
+const OPAQUE_ID_PATTERN = /^(?:form|manifest|consent|attempt)_[0-9a-f-]{36}$/u;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
+const HTTP_STATUS_CLASS_PATTERN = /^[1-5]xx$/u;
+
+function invalidGreenhouseRecord(): never {
+  throw new CareerOpsError("GREENHOUSE_MANIFEST_INVALID", "Greenhouse private metadata is invalid and was not recorded.");
+}
+
+function assertOpaqueGreenhouseId(value: string, prefix: "form" | "manifest" | "consent" | "attempt"): void {
+  if (!OPAQUE_ID_PATTERN.test(value) || !value.startsWith(`${prefix}_`)) invalidGreenhouseRecord();
+}
+
+function assertSha256Reference(value: string): void {
+  if (!SHA256_PATTERN.test(value)) invalidGreenhouseRecord();
+}
+
+function assertNonNegativeCount(value: number): void {
+  if (!Number.isInteger(value) || value < 0) invalidGreenhouseRecord();
+}
+
+function assertGreenhouseFormSnapshotRecord(record: StoredGreenhouseFormSnapshot): void {
+  assertOpaqueGreenhouseId(record.id, "form");
+  if (!/^packet_[0-9a-f-]{36}$/u.test(record.packetId) || !/^job_[0-9a-f-]{36}$/u.test(record.jobSnapshotId)) {
+    invalidGreenhouseRecord();
+  }
+  let boardToken: string;
+  let jobPostId: string;
+  try {
+    boardToken = validateGreenhouseBoardToken(record.boardToken);
+    jobPostId = validateGreenhouseJobId(record.jobPostId);
+  } catch {
+    invalidGreenhouseRecord();
+  }
+  const expectedEndpoint = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(boardToken)}/jobs/${encodeURIComponent(jobPostId)}`;
+  if (record.endpoint !== expectedEndpoint) invalidGreenhouseRecord();
+  for (const value of [record.packetHash, record.jobContentHash, record.jobDetailHash, record.schemaHash]) {
+    assertSha256Reference(value);
+  }
+  if (record.policyVersion !== GREENHOUSE_FORM_POLICY_VERSION || (record.safetyStatus !== "preparable" && record.safetyStatus !== "manual-required")) {
+    invalidGreenhouseRecord();
+  }
+  if (!Array.isArray(record.categories) || record.categories.some((category) => !GREENHOUSE_CATEGORY_SET.has(category))) {
+    invalidGreenhouseRecord();
+  }
+  if (record.safetyStatus === "preparable" && record.categories.length !== 0) invalidGreenhouseRecord();
+  assertNonNegativeCount(record.fieldCount);
+  assertNonNegativeCount(record.requiredFieldCount);
+}
+
+function assertGreenhouseManifestRecord(record: StoredGreenhouseManifest): void {
+  assertOpaqueGreenhouseId(record.id, "manifest");
+  if (
+    !/^form_[0-9a-f-]{36}$/u.test(record.formSnapshotId) ||
+    !/^packet_[0-9a-f-]{36}$/u.test(record.packetId) ||
+    !/^profile_[0-9a-f-]{36}$/u.test(record.profileVersionId)
+  ) {
+    invalidGreenhouseRecord();
+  }
+  for (const value of [record.profileReference, record.dataReference, record.requestReference]) {
+    assertSha256Reference(value);
+  }
+  assertNonNegativeCount(record.fieldCount);
+  assertNonNegativeCount(record.attachmentCount);
+}
+
+function assertGreenhouseConsentRecord(record: StoredGreenhouseConsent): void {
+  assertOpaqueGreenhouseId(record.id, "consent");
+  if (!/^manifest_[0-9a-f-]{36}$/u.test(record.manifestId) || !Number.isFinite(Date.parse(record.expiresAt))) {
+    invalidGreenhouseRecord();
+  }
+  assertSha256Reference(record.approvalReference);
+}
+
+function assertGreenhouseAttemptRecord(record: StoredGreenhouseAttempt): void {
+  assertOpaqueGreenhouseId(record.id, "attempt");
+  if (!/^consent_[0-9a-f-]{36}$/u.test(record.consentId) || !/^manifest_[0-9a-f-]{36}$/u.test(record.manifestId)) {
+    invalidGreenhouseRecord();
+  }
+  assertSha256Reference(record.targetReference);
+}
+
+function assertGreenhouseOutcomeRecord(record: StoredGreenhouseOutcome): void {
+  if (!/^outcome_[0-9a-f-]{36}$/u.test(record.id) || !/^attempt_[0-9a-f-]{36}$/u.test(record.attemptId)) {
+    invalidGreenhouseRecord();
+  }
+  if (!new Set(["server-accepted", "server-rejected", "submitted-unknown"]).has(record.outcome)) {
+    invalidGreenhouseRecord();
+  }
+  if (record.httpStatusClass !== undefined && !HTTP_STATUS_CLASS_PATTERN.test(record.httpStatusClass)) {
+    invalidGreenhouseRecord();
+  }
+  if (record.receiptReference !== undefined) assertSha256Reference(record.receiptReference);
+}
+
+function asApplicationPacket(value: unknown): ApplicationPacket {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new CareerOpsError("LEDGER_CORRUPT", "Ledger application packet has an invalid shape.");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.packetId !== "string" ||
+    typeof record.profileVersionId !== "string" ||
+    typeof record.jobSnapshotId !== "string" ||
+    typeof record.status !== "string" ||
+    record.job === null || typeof record.job !== "object" ||
+    record.match === null || typeof record.match !== "object" ||
+    record.safety === null || typeof record.safety !== "object" ||
+    (record.safety as Record<string, unknown>).submitted !== false
+  ) {
+    throw new CareerOpsError("LEDGER_CORRUPT", "Ledger application packet is missing required fields.");
+  }
+  return value as ApplicationPacket;
+}
+
 /**
  * Append-oriented SQLite ledger. Profile and job snapshot rows are immutable at
  * both the API level and with SQLite triggers.
@@ -98,6 +230,8 @@ export class Ledger {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec("PRAGMA journal_mode = WAL;");
+    // Future one-shot dispatch reservations must survive a power loss before any network I/O.
+    this.db.exec("PRAGMA synchronous = FULL;");
     this.initialize();
   }
 
@@ -180,6 +314,63 @@ export class Ledger {
         created_at TEXT NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS greenhouse_form_snapshots (
+        id TEXT PRIMARY KEY,
+        packet_id TEXT NOT NULL REFERENCES application_packets(id) ON DELETE RESTRICT,
+        job_snapshot_id TEXT NOT NULL REFERENCES job_snapshots(id) ON DELETE RESTRICT,
+        board_token TEXT NOT NULL,
+        job_post_id TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        packet_hash TEXT NOT NULL,
+        job_content_hash TEXT NOT NULL,
+        job_detail_hash TEXT NOT NULL,
+        schema_hash TEXT NOT NULL,
+        policy_version INTEGER NOT NULL,
+        safety_status TEXT NOT NULL CHECK(safety_status IN ('preparable', 'manual-required')),
+        categories_json TEXT NOT NULL,
+        field_count INTEGER NOT NULL CHECK(field_count >= 0),
+        required_field_count INTEGER NOT NULL CHECK(required_field_count >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS greenhouse_manifests (
+        id TEXT PRIMARY KEY,
+        form_snapshot_id TEXT NOT NULL REFERENCES greenhouse_form_snapshots(id) ON DELETE RESTRICT,
+        packet_id TEXT NOT NULL REFERENCES application_packets(id) ON DELETE RESTRICT,
+        profile_version_id TEXT NOT NULL REFERENCES profile_versions(id) ON DELETE RESTRICT,
+        profile_reference TEXT NOT NULL,
+        data_reference TEXT NOT NULL,
+        request_reference TEXT NOT NULL,
+        field_count INTEGER NOT NULL CHECK(field_count >= 0),
+        attachment_count INTEGER NOT NULL CHECK(attachment_count >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS greenhouse_consents (
+        id TEXT PRIMARY KEY,
+        manifest_id TEXT NOT NULL REFERENCES greenhouse_manifests(id) ON DELETE RESTRICT,
+        expires_at TEXT NOT NULL,
+        approval_reference TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS greenhouse_attempts (
+        id TEXT PRIMARY KEY,
+        consent_id TEXT NOT NULL UNIQUE REFERENCES greenhouse_consents(id) ON DELETE RESTRICT,
+        manifest_id TEXT NOT NULL REFERENCES greenhouse_manifests(id) ON DELETE RESTRICT,
+        target_reference TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS greenhouse_outcomes (
+        id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL UNIQUE REFERENCES greenhouse_attempts(id) ON DELETE RESTRICT,
+        outcome TEXT NOT NULL CHECK(outcome IN ('server-accepted', 'server-rejected', 'submitted-unknown')),
+        http_status_class TEXT,
+        receipt_reference TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
       CREATE TABLE IF NOT EXISTS audit_events (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,
@@ -242,6 +433,46 @@ export class Ledger {
       CREATE TRIGGER IF NOT EXISTS application_packets_no_delete
       BEFORE DELETE ON application_packets BEGIN
         SELECT RAISE(ABORT, 'application packets are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_form_snapshots_no_update
+      BEFORE UPDATE ON greenhouse_form_snapshots BEGIN
+        SELECT RAISE(ABORT, 'greenhouse form snapshots are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_form_snapshots_no_delete
+      BEFORE DELETE ON greenhouse_form_snapshots BEGIN
+        SELECT RAISE(ABORT, 'greenhouse form snapshots are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_manifests_no_update
+      BEFORE UPDATE ON greenhouse_manifests BEGIN
+        SELECT RAISE(ABORT, 'greenhouse manifests are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_manifests_no_delete
+      BEFORE DELETE ON greenhouse_manifests BEGIN
+        SELECT RAISE(ABORT, 'greenhouse manifests are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_consents_no_update
+      BEFORE UPDATE ON greenhouse_consents BEGIN
+        SELECT RAISE(ABORT, 'greenhouse consents are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_consents_no_delete
+      BEFORE DELETE ON greenhouse_consents BEGIN
+        SELECT RAISE(ABORT, 'greenhouse consents are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_attempts_no_update
+      BEFORE UPDATE ON greenhouse_attempts BEGIN
+        SELECT RAISE(ABORT, 'greenhouse attempts are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_attempts_no_delete
+      BEFORE DELETE ON greenhouse_attempts BEGIN
+        SELECT RAISE(ABORT, 'greenhouse attempts are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_outcomes_no_update
+      BEFORE UPDATE ON greenhouse_outcomes BEGIN
+        SELECT RAISE(ABORT, 'greenhouse outcomes are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS greenhouse_outcomes_no_delete
+      BEFORE DELETE ON greenhouse_outcomes BEGIN
+        SELECT RAISE(ABORT, 'greenhouse outcomes are immutable');
       END;
       CREATE TRIGGER IF NOT EXISTS audit_events_no_update
       BEFORE UPDATE ON audit_events BEGIN
@@ -351,11 +582,16 @@ export class Ledger {
       );
     }
     const profileId = requiredString(asRow(activeRow, "metadata"), "value", "metadata");
+    return this.getProfileVersion(profileId);
+  }
+
+  /** Read an immutable profile version selected by an application packet. */
+  public getProfileVersion(profileId: string): ProfileVersion {
     const row = this.db
       .prepare("SELECT id, fingerprint, created_at, source_path, profile_json FROM profile_versions WHERE id = ?")
       .get(profileId);
     if (row === undefined) {
-      throw new CareerOpsError("LEDGER_CORRUPT", "The active profile pointer does not reference a profile version.");
+      throw new CareerOpsError("LEDGER_CORRUPT", "An application packet references a missing profile version.");
     }
     const record = asRow(row, "profile version");
     const profileJson = requiredString(record, "profile_json", "profile version");
@@ -364,7 +600,7 @@ export class Ledger {
       profile = validateProfile(parseJson(profileJson, "profile version"));
     } catch (cause) {
       if (cause instanceof CareerOpsError) {
-        throw new CareerOpsError("LEDGER_CORRUPT", "The active profile version no longer matches the profile schema.");
+        throw new CareerOpsError("LEDGER_CORRUPT", "The selected profile version no longer matches the profile schema.");
       }
       throw cause;
     }
@@ -500,6 +736,33 @@ export class Ledger {
     return [...latestBySource.values()];
   }
 
+  private jobSnapshotFromRow(row: unknown): JobSnapshot {
+    const record = asRow(row, "job snapshot");
+    return {
+      id: requiredString(record, "id", "job snapshot"),
+      createdAt: requiredString(record, "created_at", "job snapshot"),
+      job: asNormalizedJob(parseJson(requiredString(record, "normalized_json", "job snapshot"), "job snapshot")),
+      raw: parseJson(requiredString(record, "raw_json", "job snapshot"), "job snapshot raw data"),
+    };
+  }
+
+  public getJobSnapshotById(jobSnapshotId: string): JobSnapshot | undefined {
+    const row = this.db
+      .prepare("SELECT id, normalized_json, raw_json, created_at FROM job_snapshots WHERE id = ?")
+      .get(jobSnapshotId);
+    return row === undefined ? undefined : this.jobSnapshotFromRow(row);
+  }
+
+  /** Use the existing source-key index rather than scanning all snapshots for a Greenhouse selector. */
+  public getLatestJobSnapshotBySourceKey(sourceKey: string): JobSnapshot | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT id, normalized_json, raw_json, created_at FROM job_snapshots WHERE source_key = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+      )
+      .get(sourceKey);
+    return row === undefined ? undefined : this.jobSnapshotFromRow(row);
+  }
+
   public getMatchForSnapshot(profileVersionId: string, jobSnapshotId: string): MatchResult | undefined {
     const row = this.db
       .prepare(
@@ -518,6 +781,298 @@ export class Ledger {
       throw new CareerOpsError("LEDGER_CORRUPT", "Ledger match columns do not agree with its stored explanation.");
     }
     return stored;
+  }
+
+  public getApplicationPacket(packetId: string): ApplicationPacket | undefined {
+    const row = this.db.prepare("SELECT id, packet_json FROM application_packets WHERE id = ?").get(packetId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "application packet");
+    const packet = asApplicationPacket(parseJson(requiredString(record, "packet_json", "application packet"), "application packet"));
+    if (packet.packetId !== requiredString(record, "id", "application packet")) {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger application packet ID does not agree with its contents.");
+    }
+    return packet;
+  }
+
+  public createGreenhouseFormSnapshot(record: StoredGreenhouseFormSnapshot): void {
+    assertGreenhouseFormSnapshotRecord(record);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO greenhouse_form_snapshots
+            (id, packet_id, job_snapshot_id, board_token, job_post_id, endpoint, packet_hash, job_content_hash, job_detail_hash, schema_hash, policy_version, safety_status, categories_json, field_count, required_field_count, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.id,
+          record.packetId,
+          record.jobSnapshotId,
+          record.boardToken,
+          record.jobPostId,
+          record.endpoint,
+          record.packetHash,
+          record.jobContentHash,
+          record.jobDetailHash,
+          record.schemaHash,
+          record.policyVersion,
+          record.safetyStatus,
+          JSON.stringify(record.categories),
+          record.fieldCount,
+          record.requiredFieldCount,
+          record.createdAt,
+        );
+      this.writeAudit("greenhouse.form_inspected", {
+        formSnapshotId: record.id,
+        packetId: record.packetId,
+        jobSnapshotId: record.jobSnapshotId,
+        safetyStatus: record.safetyStatus,
+        policyVersion: record.policyVersion,
+        sensitivityCategoryCount: record.categories.length,
+        fieldCount: record.fieldCount,
+        requiredFieldCount: record.requiredFieldCount,
+      }, record.createdAt);
+      this.db.exec("COMMIT;");
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getGreenhouseFormSnapshot(formSnapshotId: string): StoredGreenhouseFormSnapshot | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, packet_id, job_snapshot_id, board_token, job_post_id, endpoint, packet_hash, job_content_hash, job_detail_hash, schema_hash, policy_version, safety_status, categories_json, field_count, required_field_count, created_at
+         FROM greenhouse_form_snapshots WHERE id = ?`,
+      )
+      .get(formSnapshotId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse form snapshot");
+    const safetyStatus = requiredString(record, "safety_status", "greenhouse form snapshot");
+    const policyVersion = requiredNumber(record, "policy_version", "greenhouse form snapshot");
+    if (safetyStatus !== "preparable" && safetyStatus !== "manual-required") {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger Greenhouse form snapshot safety status is invalid.");
+    }
+    if (policyVersion !== GREENHOUSE_FORM_POLICY_VERSION) {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger Greenhouse form snapshot policy version is invalid.");
+    }
+    return {
+      id: requiredString(record, "id", "greenhouse form snapshot"),
+      packetId: requiredString(record, "packet_id", "greenhouse form snapshot"),
+      jobSnapshotId: requiredString(record, "job_snapshot_id", "greenhouse form snapshot"),
+      boardToken: requiredString(record, "board_token", "greenhouse form snapshot"),
+      jobPostId: requiredString(record, "job_post_id", "greenhouse form snapshot"),
+      endpoint: requiredString(record, "endpoint", "greenhouse form snapshot"),
+      packetHash: requiredString(record, "packet_hash", "greenhouse form snapshot"),
+      jobContentHash: requiredString(record, "job_content_hash", "greenhouse form snapshot"),
+      jobDetailHash: requiredString(record, "job_detail_hash", "greenhouse form snapshot"),
+      schemaHash: requiredString(record, "schema_hash", "greenhouse form snapshot"),
+      policyVersion: GREENHOUSE_FORM_POLICY_VERSION,
+      safetyStatus,
+      categories: asStringArray(parseJson(requiredString(record, "categories_json", "greenhouse form snapshot"), "greenhouse form categories"), "greenhouse form categories"),
+      fieldCount: requiredNumber(record, "field_count", "greenhouse form snapshot"),
+      requiredFieldCount: requiredNumber(record, "required_field_count", "greenhouse form snapshot"),
+      createdAt: requiredString(record, "created_at", "greenhouse form snapshot"),
+    };
+  }
+
+  public createGreenhouseManifest(record: StoredGreenhouseManifest): void {
+    assertGreenhouseManifestRecord(record);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO greenhouse_manifests
+            (id, form_snapshot_id, packet_id, profile_version_id, profile_reference, data_reference, request_reference, field_count, attachment_count, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.id,
+          record.formSnapshotId,
+          record.packetId,
+          record.profileVersionId,
+          record.profileReference,
+          record.dataReference,
+          record.requestReference,
+          record.fieldCount,
+          record.attachmentCount,
+          record.createdAt,
+        );
+      this.writeAudit("greenhouse.manifest_prepared", {
+        manifestId: record.id,
+        formSnapshotId: record.formSnapshotId,
+        packetId: record.packetId,
+        fieldCount: record.fieldCount,
+        attachmentCount: record.attachmentCount,
+      }, record.createdAt);
+      this.db.exec("COMMIT;");
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getGreenhouseManifest(manifestId: string): StoredGreenhouseManifest | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, form_snapshot_id, packet_id, profile_version_id, profile_reference, data_reference, request_reference, field_count, attachment_count, created_at
+         FROM greenhouse_manifests WHERE id = ?`,
+      )
+      .get(manifestId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse manifest");
+    return {
+      id: requiredString(record, "id", "greenhouse manifest"),
+      formSnapshotId: requiredString(record, "form_snapshot_id", "greenhouse manifest"),
+      packetId: requiredString(record, "packet_id", "greenhouse manifest"),
+      profileVersionId: requiredString(record, "profile_version_id", "greenhouse manifest"),
+      profileReference: requiredString(record, "profile_reference", "greenhouse manifest"),
+      dataReference: requiredString(record, "data_reference", "greenhouse manifest"),
+      requestReference: requiredString(record, "request_reference", "greenhouse manifest"),
+      fieldCount: requiredNumber(record, "field_count", "greenhouse manifest"),
+      attachmentCount: requiredNumber(record, "attachment_count", "greenhouse manifest"),
+      createdAt: requiredString(record, "created_at", "greenhouse manifest"),
+    };
+  }
+
+  public createGreenhouseConsent(record: StoredGreenhouseConsent): void {
+    assertGreenhouseConsentRecord(record);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare("INSERT INTO greenhouse_consents (id, manifest_id, expires_at, approval_reference, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(record.id, record.manifestId, record.expiresAt, record.approvalReference, record.createdAt);
+      this.writeAudit("greenhouse.consent_created", {
+        consentId: record.id,
+        manifestId: record.manifestId,
+        expiresAt: record.expiresAt,
+      }, record.createdAt);
+      this.db.exec("COMMIT;");
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getGreenhouseConsent(consentId: string): StoredGreenhouseConsent | undefined {
+    const row = this.db
+      .prepare("SELECT id, manifest_id, expires_at, approval_reference, created_at FROM greenhouse_consents WHERE id = ?")
+      .get(consentId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse consent");
+    return {
+      id: requiredString(record, "id", "greenhouse consent"),
+      manifestId: requiredString(record, "manifest_id", "greenhouse consent"),
+      expiresAt: requiredString(record, "expires_at", "greenhouse consent"),
+      approvalReference: requiredString(record, "approval_reference", "greenhouse consent"),
+      createdAt: requiredString(record, "created_at", "greenhouse consent"),
+    };
+  }
+
+  /** Reserve a consent/target before any future transport; caller must never retry after this point. */
+  public reserveGreenhouseAttempt(record: StoredGreenhouseAttempt): void {
+    assertGreenhouseAttemptRecord(record);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare("INSERT INTO greenhouse_attempts (id, consent_id, manifest_id, target_reference, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(record.id, record.consentId, record.manifestId, record.targetReference, record.createdAt);
+      this.writeAudit("greenhouse.dispatch_reserved", {
+        attemptId: record.id,
+        consentId: record.consentId,
+        manifestId: record.manifestId,
+      }, record.createdAt);
+      this.db.exec("COMMIT;");
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      const message = cause instanceof Error ? cause.message : "";
+      if (/UNIQUE constraint failed: greenhouse_attempts\.(?:consent_id|target_reference)/u.test(message)) {
+        throw new CareerOpsError(
+          "GREENHOUSE_SUBMISSION_ALREADY_ATTEMPTED",
+          "This consent or local candidate/job target already has a durable submission attempt; CareerOps will not resend it.",
+        );
+      }
+      throw cause;
+    }
+  }
+
+  public getGreenhouseAttemptByConsent(consentId: string): StoredGreenhouseAttempt | undefined {
+    const row = this.db
+      .prepare("SELECT id, consent_id, manifest_id, target_reference, created_at FROM greenhouse_attempts WHERE consent_id = ?")
+      .get(consentId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse attempt");
+    return {
+      id: requiredString(record, "id", "greenhouse attempt"),
+      consentId: requiredString(record, "consent_id", "greenhouse attempt"),
+      manifestId: requiredString(record, "manifest_id", "greenhouse attempt"),
+      targetReference: requiredString(record, "target_reference", "greenhouse attempt"),
+      createdAt: requiredString(record, "created_at", "greenhouse attempt"),
+    };
+  }
+
+  public getGreenhouseAttemptById(attemptId: string): StoredGreenhouseAttempt | undefined {
+    const row = this.db
+      .prepare("SELECT id, consent_id, manifest_id, target_reference, created_at FROM greenhouse_attempts WHERE id = ?")
+      .get(attemptId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse attempt");
+    return {
+      id: requiredString(record, "id", "greenhouse attempt"),
+      consentId: requiredString(record, "consent_id", "greenhouse attempt"),
+      manifestId: requiredString(record, "manifest_id", "greenhouse attempt"),
+      targetReference: requiredString(record, "target_reference", "greenhouse attempt"),
+      createdAt: requiredString(record, "created_at", "greenhouse attempt"),
+    };
+  }
+
+  public createGreenhouseOutcome(record: StoredGreenhouseOutcome): void {
+    assertGreenhouseOutcomeRecord(record);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO greenhouse_outcomes (id, attempt_id, outcome, http_status_class, receipt_reference, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(record.id, record.attemptId, record.outcome, record.httpStatusClass ?? null, record.receiptReference ?? null, record.createdAt);
+      this.writeAudit("greenhouse.dispatch_outcome", {
+        attemptId: record.attemptId,
+        outcome: record.outcome,
+        ...(record.httpStatusClass === undefined ? {} : { httpStatusClass: record.httpStatusClass }),
+      }, record.createdAt);
+      this.db.exec("COMMIT;");
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getGreenhouseOutcome(attemptId: string): StoredGreenhouseOutcome | undefined {
+    const row = this.db
+      .prepare("SELECT id, attempt_id, outcome, http_status_class, receipt_reference, created_at FROM greenhouse_outcomes WHERE attempt_id = ?")
+      .get(attemptId);
+    if (row === undefined) return undefined;
+    const record = asRow(row, "greenhouse outcome");
+    const outcome = requiredString(record, "outcome", "greenhouse outcome");
+    if (outcome !== "server-accepted" && outcome !== "server-rejected" && outcome !== "submitted-unknown") {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger Greenhouse outcome is invalid.");
+    }
+    const statusClass = record.http_status_class;
+    const receiptReference = record.receipt_reference;
+    if (statusClass !== null && statusClass !== undefined && typeof statusClass !== "string") {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger Greenhouse outcome status is invalid.");
+    }
+    if (receiptReference !== null && receiptReference !== undefined && typeof receiptReference !== "string") {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger Greenhouse outcome receipt is invalid.");
+    }
+    return {
+      id: requiredString(record, "id", "greenhouse outcome"),
+      attemptId: requiredString(record, "attempt_id", "greenhouse outcome"),
+      outcome,
+      ...(typeof statusClass === "string" ? { httpStatusClass: statusClass } : {}),
+      ...(typeof receiptReference === "string" ? { receiptReference } : {}),
+      createdAt: requiredString(record, "created_at", "greenhouse outcome"),
+    };
   }
 
   public createApplicationPacket(record: ApplicationPacketRecord): void {

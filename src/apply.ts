@@ -14,16 +14,21 @@ import type {
 import { CareerOpsError } from "./errors.js";
 import type { Ledger } from "./ledger.js";
 import { scoreJob } from "./matching.js";
+import { greenhouseSourceKey } from "./jobs.js";
 import { ingestGenericJobUrl } from "./url-ingest.js";
 import { cleanPlainText, escapeMarkdown, newId, normalizeText, nowIso, safeFilename, truncate } from "./utils.js";
 import type { Workspace } from "./workspace.js";
+
+export type ApplySelector =
+  | { kind: "reference"; inputReference: string }
+  | { kind: "greenhouse-snapshot"; boardToken: string; jobId: string };
 
 export interface ApplyResult {
   packet: ApplicationPacket;
   markdownPath: string;
   jsonPath: string;
   archivePath: string;
-  resolvedFrom: "url" | "known-job";
+  resolvedFrom: "url" | "known-job" | "greenhouse-snapshot";
 }
 
 function looksLikeUrl(value: string): boolean {
@@ -125,7 +130,7 @@ export function renderApplicationPacket(packet: ApplicationPacket): string {
   const sourceUrl = job.source.sourceUrl ?? job.source.sourceKey;
   const safetyNotice = [
     "No application was sent. CareerOps does not collect credentials, automate browser logins, bypass CAPTCHA/MFA, or submit forms.",
-    "Autofill and submission are intentionally deferred. Any future capability must require explicit per-application consent after human review.",
+    "Eligible researched Greenhouse packets can be inspected against the documented public form schema and prepared as local consent-bound artifacts; any future transmission would require explicit per-application consent, but CareerOps never accepts the employer key required for Greenhouse POST.",
   ];
   const limitedNotice = packet.draftLimited
     ? [
@@ -219,13 +224,31 @@ class PacketArtifactTransaction {
  * Generate review artifacts in the explicit external workspace. This function has
  * no submit path: it only archives a snapshot and writes Markdown/JSON packets.
  */
-export async function runApply(ledger: Ledger, workspace: Workspace, inputReference: string): Promise<ApplyResult> {
+export async function runApply(
+  ledger: Ledger,
+  workspace: Workspace,
+  selectorOrReference: ApplySelector | string,
+): Promise<ApplyResult> {
   const profile = ledger.getActiveProfile();
-  const cleanedReference = cleanPlainText(inputReference);
+  const selector: ApplySelector = typeof selectorOrReference === "string"
+    ? { kind: "reference", inputReference: selectorOrReference }
+    : selectorOrReference;
+  const cleanedReference = selector.kind === "reference" ? cleanPlainText(selector.inputReference) : "";
   let snapshot: JobSnapshot;
   let resolvedFrom: ApplyResult["resolvedFrom"];
 
-  if (looksLikeUrl(cleanedReference)) {
+  if (selector.kind === "greenhouse-snapshot") {
+    const sourceKey = greenhouseSourceKey(selector.boardToken, selector.jobId);
+    const known = ledger.getLatestJobSnapshotBySourceKey(sourceKey);
+    if (known === undefined || known.job.source.type !== "greenhouse-public-api") {
+      throw new CareerOpsError(
+        "JOB_NOT_FOUND",
+        "No previously researched Greenhouse job matched that board token and job-post ID. Run research --greenhouse first; apply never fetches a board.",
+      );
+    }
+    snapshot = known;
+    resolvedFrom = "greenhouse-snapshot";
+  } else if (looksLikeUrl(cleanedReference)) {
     const ingested = await ingestGenericJobUrl(cleanedReference);
     const created = ledger.createJobSnapshots([{ job: ingested.job, raw: ingested.raw }]);
     const first = created[0];
@@ -241,7 +264,11 @@ export async function runApply(ledger: Ledger, workspace: Workspace, inputRefere
 
   const match = scoreJob(profile.profile, snapshot.job);
   const evidence = evidenceRelevantToJob(ledger.getEvidenceCards(profile.id), snapshot.job);
-  const persistedReference = resolvedFrom === "url" ? snapshot.job.source.sourceUrl ?? snapshot.job.url ?? cleanedReference : cleanedReference;
+  const persistedReference = resolvedFrom === "url"
+    ? snapshot.job.source.sourceUrl ?? snapshot.job.url ?? cleanedReference
+    : resolvedFrom === "greenhouse-snapshot"
+      ? snapshot.job.source.sourceKey
+      : cleanedReference;
   const packet = packetFor(profile, snapshot, persistedReference, match, evidence);
   const baseName = safeFilename(packet.packetId);
   const markdownPath = join(workspace.packetsPath, `${baseName}.md`);

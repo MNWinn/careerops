@@ -4,4 +4,4 @@ Read [AGENTS.md](AGENTS.md) first. Canonical CareerOps skills are in `skills/`; 
 
 Use `/setup`, `/research`, or `/apply <url-or-name>` only to guide the local CareerOps workflow. Before an operational command, require an explicit workspace outside every Git work tree. Require real profile/job files outside Git work trees too; only the bundled synthetic fixtures are permitted in this checkout. Do not store a user profile, resume, packet, database, token, or job-seeker artifact in a repository.
 
-Never claim an application was submitted. The current product only creates reviewable packets. Keep autofill/submit deferred and explicitly consent-gated in any future design.
+Never claim an application was submitted. The current product creates reviewable packets plus optional private Greenhouse form/manifest/consent artifacts; Greenhouse send intentionally refuses because its documented POST needs an employer API key. Do not request or use a key, cookie, browser state, proxy, CAPTCHA/MFA material, or private endpoint.

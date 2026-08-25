@@ -6,14 +6,14 @@ Thanks for improving a local-first job-search tool. Contributions should make th
 
 - Do not commit real profiles, resumes, evidence, workspaces, SQLite files, packets, credentials, job-board exports, or source material that is not clearly public/synthetic.
 - Preserve the explicit `--workspace`-outside-Git requirement and external real-input checks. Personal data must not be silently written into any checkout.
-- Do not add telemetry, hosted storage, credential collection, browser login automation, CAPTCHA/MFA bypasses, or application submission to this MVP.
+- Do not add telemetry, hosted storage, credential collection, browser login automation, CAPTCHA/MFA bypasses, private provider endpoints, or a Greenhouse POST. The documented Greenhouse POST requires an employer key; do not add a key, proxy, cookie, environment-secret, or browser-state workaround.
 - Keep scoring deterministic and explainable. A new score signal needs a documented weight, source, test, and user-visible explanation.
-- Keep Greenhouse integration limited to its public board API unless a separately reviewed design changes that scope.
+- Keep Greenhouse integration limited to documented public board/form GET endpoints and local-only manifest review. Sensitive/custom form prompts must fail closed; raw answers and attachment paths must not enter SQLite/audit rows.
 
 ## Local workflow
 
 ```sh
-npm install
+npm ci
 npm run sync:skills
 npm run check
 ```
