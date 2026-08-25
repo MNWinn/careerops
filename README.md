@@ -4,19 +4,6 @@
 
 > **Safety boundary:** CareerOps does not collect credentials, send telemetry, automate browser logins, bypass CAPTCHA/MFA, autofill forms, or submit applications. It only prepares artifacts for human review. Autofill and submission are intentionally deferred; any future feature must require explicit per-application consent.
 
-## Implemented now
-
-- `careerops setup`: validates a JSON profile and appends an immutable profile version, evidence cards, preferences, and constraints to an external SQLite ledger.
-- `careerops research`: accepts a local synthetic/public JSON file or **only** Greenhouse's public board API; normalizes roles, enforces US-only hard constraints, writes snapshots/matches, and gives transparent 0–100 scores with confidence and evidence gaps.
-- `careerops apply <url-or-name>`: resolves a safe public URL or one unambiguous prior role, archives the snapshot, and writes review-only Markdown and JSON packets outside the checkout.
-- Portable agent skills under `skills/`, with generated direct-discovery copies under `.claude/skills/` and `.agents/skills/`. They guide a conversational profile intake, supported-source research, and evidence-grounded application-material drafts while the CLI remains the deterministic local ledger.
-
-## Deliberately not implemented
-
-- General job-board scraping, private APIs, credentials, cookies, or browser login flows.
-- CAPTCHA/MFA bypasses, browser automation, application autofill, or application submission.
-- Non-US matching, cloud sync, external databases, telemetry, or ranking claims that cannot be explained from local evidence.
-
 ## Requirements
 
 - Node.js **>= 22.5.0**. CareerOps uses `node:sqlite`; early Node releases that exposed it behind an experimental flag are handled by the `careerops` binary wrapper.
