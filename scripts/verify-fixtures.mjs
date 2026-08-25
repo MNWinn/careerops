@@ -32,6 +32,14 @@ try {
   const greenhouseHelp = run(["greenhouse", "--help"]);
   if (!greenhouseHelp.includes("documented public ?questions=true GET")) throw new Error("Greenhouse help did not render the capability boundary.");
   run(["setup", "--workspace", workspace, "--profile", profile]);
+  const sourceAdded = run(["sources", "add", "--workspace", workspace, "--greenhouse", "exampleboard", "--label", "Synthetic Board", "--json"]);
+  if (!sourceAdded.includes('"configured-no-network-request"')) {
+    throw new Error("fixture source configuration did not remain local-only.");
+  }
+  const preview = run(["research", "--workspace", workspace, "--preview", "--json"]);
+  if (!preview.includes('"enabledSources"') || preview.includes("Avery Example")) {
+    throw new Error("fixture research preview did not remain source-safe and profile-minimized.");
+  }
   const research = run(["research", "--workspace", workspace, "--jobs", jobs, "--json"]);
   if (!research.includes('"score": 100')) throw new Error("fixture research did not produce the expected transparent match.");
   const apply = run(["apply", "Northstar Systems Platform Engineer", "--workspace", workspace, "--json"]);

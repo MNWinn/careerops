@@ -40,6 +40,24 @@ test("CLI contract keeps PII workspace external and creates review-only artifact
     const setupPayload = JSON.parse(setup.stdout) as { profileVersion: { id: string } };
     assert.match(setupPayload.profileVersion.id, /^profile_/u);
 
+    const context = runCli(["research", "--workspace", workspace, "--context", "--json"]);
+    assert.equal(context.status, 0, context.stderr);
+    assert.doesNotMatch(context.stdout, /Avery Example|avery\.example@example\.test|Synthetic portfolio case study/u);
+    assert.match(context.stdout, /Platform Engineer/u);
+
+    const addedSource = runCli(["sources", "add", "--workspace", workspace, "--greenhouse", "exampleboard", "--label", "Example Board", "--json"]);
+    assert.equal(addedSource.status, 0, addedSource.stderr);
+    const addedPayload = JSON.parse(addedSource.stdout) as { sourceId: string; status: string };
+    assert.match(addedPayload.sourceId, /^source_/u);
+    assert.equal(addedPayload.status, "configured-no-network-request");
+    const sources = runCli(["sources", "list", "--workspace", workspace, "--json"]);
+    assert.equal(sources.status, 0, sources.stderr);
+    assert.match(sources.stdout, /greenhouse\.public-board\.v1/u);
+    const preview = runCli(["research", "--workspace", workspace, "--preview", "--json"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /enabledSources/u);
+    assert.doesNotMatch(preview.stdout, /Avery Example|avery\.example@example\.test|Synthetic portfolio case study/u);
+
     const research = runCli(["research", "--workspace", workspace, "--jobs", jobs, "--json"]);
     assert.equal(research.status, 0, research.stderr);
     const researchPayload = JSON.parse(research.stdout) as { rows: Array<{ match: { score: number } }> };

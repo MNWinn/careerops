@@ -26,6 +26,8 @@ node dist/bin.js apply --workspace /absolute/path/outside/git --greenhouse publi
 
 The job ID is the Greenhouse public job-post ID, not `internal_job_id`. Read the generated packet before doing anything else. Stop if it is non-US, blocked, draft-limited in a way that prevents honest review, or otherwise unsuitable. Use only cited evidence and the reviewed profile for any draft materials. Never invent accomplishments, qualifications, salary, eligibility, or employer requirements.
 
+Packets from Lever, USAJOBS, local files, and generic URLs remain review-only. CareerOps can select their already-indexed snapshots by exact known name, but it does not inspect their application forms, use their credentials, automate a browser, or claim an application path. USAJOBS packets retain attribution and should send the candidate back to the official USAJOBS listing to view/apply.
+
 ## Greenhouse public-form and local-manifest review
 
 This optional path is only for an eligible US-only Greenhouse packet. Explain before each network request that `inspect` calls Greenhouse's documented anonymous public `?questions=true` GET; it does not submit an application.

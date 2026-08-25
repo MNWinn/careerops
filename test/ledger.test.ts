@@ -25,15 +25,24 @@ test("opening a pre-Greenhouse ledger initializes new immutable tables without b
       DROP TABLE IF EXISTS greenhouse_consents;
       DROP TABLE IF EXISTS greenhouse_manifests;
       DROP TABLE IF EXISTS greenhouse_form_snapshots;
+      DROP TABLE IF EXISTS listing_seen_events;
+      DROP TABLE IF EXISTS listing_observations;
+      DROP TABLE IF EXISTS listing_identities;
+      DROP TABLE IF EXISTS refresh_runs;
+      DROP TABLE IF EXISTS source_config_versions;
     `);
     ledger.close();
     ledger = new Ledger(workspace.databasePath);
 
-    for (const table of ["greenhouse_form_snapshots", "greenhouse_manifests", "greenhouse_consents", "greenhouse_attempts", "greenhouse_outcomes"]) {
+    for (const table of ["greenhouse_form_snapshots", "greenhouse_manifests", "greenhouse_consents", "greenhouse_attempts", "greenhouse_outcomes", "source_config_versions", "refresh_runs", "listing_identities", "listing_observations", "listing_seen_events"]) {
       assert.notEqual(ledger.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), undefined);
     }
     assert.notEqual(
       ledger.db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?").get("greenhouse_form_snapshots_no_update"),
+      undefined,
+    );
+    assert.notEqual(
+      ledger.db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?").get("source_config_versions_no_update"),
       undefined,
     );
     assert.equal(ledger.getActiveProfile().id, legacyVersion.id);

@@ -6,9 +6,9 @@ Thanks for improving a local-first job-search tool. Contributions should make th
 
 - Do not commit real profiles, resumes, evidence, workspaces, SQLite files, packets, credentials, job-board exports, or source material that is not clearly public/synthetic.
 - Preserve the explicit `--workspace`-outside-Git requirement and external real-input checks. Personal data must not be silently written into any checkout.
-- Do not add telemetry, hosted storage, credential collection, browser login automation, CAPTCHA/MFA bypasses, private provider endpoints, or a Greenhouse POST. The documented Greenhouse POST requires an employer key; do not add a key, proxy, cookie, environment-secret, or browser-state workaround.
+- Do not add telemetry, hosted storage, browser login automation, CAPTCHA/MFA bypasses, private provider endpoints, arbitrary connector/plugin execution, or a Greenhouse POST. The documented Greenhouse POST requires an employer key; do not add a key, proxy, cookie, environment-secret, or browser-state workaround. The sole USAJOBS exception is a reviewed runtime-only key/email-header path selected only by the fixed `CAREEROPS_USAJOBS_API_KEY` and `CAREEROPS_USAJOBS_EMAIL` references; never add key values or arbitrary secret references to flags, config, SQLite, logs, tests, fixtures, or docs.
 - Keep scoring deterministic and explainable. A new score signal needs a documented weight, source, test, and user-visible explanation.
-- Keep Greenhouse integration limited to documented public board/form GET endpoints and local-only manifest review. Sensitive/custom form prompts must fail closed; raw answers and attachment paths must not enter SQLite/audit rows.
+- Keep listing integration limited to reviewed documented public Greenhouse/Lever board GET endpoints and the official bounded USAJOBS Search API contract. New connectors require a reviewed first-party release, endpoint/terms documentation, static registry entry, typed config schema, rate/size/redirect tests, provenance tests, and no-dynamic-load coverage. Sensitive/custom Greenhouse form prompts must fail closed; raw answers and attachment paths must not enter SQLite/audit rows.
 
 ## Local workflow
 
@@ -33,6 +33,6 @@ Do not hand-edit `.claude/skills/` or `.agents/skills/`; they are generated dire
 
 ## Tests and review
 
-Add a focused contract test for behavior changes, especially for schema validation, workspace isolation, score explainability, URL safety, ambiguity handling, packet no-submit guarantees, and immutable-ledger behavior. Ensure errors are useful without exposing profile contents.
+Add a focused contract test for behavior changes, especially for connector/config validation, mocked-fetch route/header bounds, secret redaction, profile-minimized discovery planning, source failure isolation, unchanged refresh/index provenance, conservative duplicate clustering, workspace isolation, score explainability, URL safety, ambiguity handling, packet no-submit guarantees, and immutable-ledger behavior. Ensure errors are useful without exposing profile contents or runtime credential values.
 
-Before opening a review, inspect the diff for accidental PII and ensure the documentation separates current behavior from planned work. Follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Before opening a review, inspect the diff for accidental PII/secrets and ensure the documentation states source permissions, terms, runtime credential boundaries, and intentional limits accurately. Follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

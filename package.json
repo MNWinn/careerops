@@ -18,6 +18,8 @@
   "files": [
     "dist",
     "skills",
+    ".claude/skills",
+    ".agents/skills",
     "README.md",
     "LICENSE",
     "NOTICE",

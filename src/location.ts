@@ -107,8 +107,13 @@ export function assessLocation(location: string, suppliedCountry?: string): Loca
     hasPhrase(normalizedLocation, "united states") ||
     hasPhrase(normalizedLocation, "usa") ||
     hasPhrase(normalizedLocation, "u s");
+  // Inspect full phrase boundaries as well as delimiter segments. A provider
+  // often emits compound labels such as "Remote — United States and Canada";
+  // treating a US substring as sufficient would fail open for US-only sources.
   const explicitlyNonUs = normalizedSegments.some((segment) => NON_US_COUNTRY_NAMES.has(segment)) ||
     normalizedSegments.some((segment) => NON_US_CITY_NAMES.has(segment)) ||
+    [...NON_US_COUNTRY_NAMES].some((country) => hasPhrase(normalizedLocation, country)) ||
+    [...NON_US_CITY_NAMES].some((city) => hasPhrase(normalizedLocation, city)) ||
     hasPhrase(normalizedLocation, "europe") ||
     hasPhrase(normalizedLocation, "emea");
 

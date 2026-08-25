@@ -13,7 +13,7 @@ export type UsStateCode =
   | "MA" | "MI" | "MN" | "MS" | "MO" | "MT" | "NE" | "NV" | "NH" | "NJ"
   | "NM" | "NY" | "NC" | "ND" | "OH" | "OK" | "OR" | "PA" | "RI" | "SC"
   | "SD" | "TN" | "TX" | "UT" | "VT" | "VA" | "WA" | "WV" | "WI" | "WY" | "DC";
-export type SourceType = "fixture" | "greenhouse-public-api" | "generic-url";
+export type SourceType = "fixture" | "greenhouse-public-api" | "lever-public-api" | "usajobs-public-api" | "generic-url";
 export type Freshness = "static-fixture" | "live-public-api" | "live-url";
 export type Confidence = "high" | "medium" | "low";
 
@@ -107,6 +107,16 @@ export interface SourceMetadata {
   contentHash: string;
   detailed: boolean;
   contentType?: string;
+  /** Compiled connector provenance for indexed public-source observations. */
+  connectorId?: string;
+  connectorVersion?: string;
+  registryPolicyRevision?: string;
+  /** Hash of the reviewed public config semantics used to normalize this snapshot. */
+  connectorConfigFingerprint?: string;
+  sourceConfigVersionId?: string;
+  refreshRunId?: string;
+  /** Required source attribution where a provider contract calls for it. */
+  attribution?: string;
 }
 
 /** An immutable, normalized role snapshot used by matching and packet generation. */

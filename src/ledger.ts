@@ -19,10 +19,14 @@ import type {
   StoredGreenhouseManifest,
   StoredGreenhouseOutcome,
 } from "./submission-types.js";
-import { CareerOpsError } from "./errors.js";
+import { CareerOpsError, redactSensitiveDetails } from "./errors.js";
+import { assertConnectorMode, getConnector, validateConnectorConfig } from "./connectors/registry.js";
+import type { ConnectorId, ConnectorMode, PersistedConnectorConfig } from "./connectors/types.js";
+import type { ConfiguredSource, ListingObservation, ListingObservationInput, SourceRefreshRun, SourceState } from "./sources.js";
+import { sourceConfigurationKey, sourceConfigSummary } from "./sources.js";
 import { validateGreenhouseBoardToken, validateGreenhouseJobId } from "./jobs.js";
 import { GREENHOUSE_FORM_POLICY_VERSION, GREENHOUSE_FORM_SAFETY_CATEGORIES } from "./submission-types.js";
-import { newId, nowIso, hashJson } from "./utils.js";
+import { cleanPlainText, newId, nowIso, hashJson } from "./utils.js";
 import { validateProfile } from "./validation.js";
 
 type SqlRow = Record<string, unknown>;
@@ -302,6 +306,78 @@ export class Ledger {
 
       CREATE INDEX IF NOT EXISTS job_snapshots_source_key_idx ON job_snapshots(source_key, created_at DESC);
 
+      -- Source configuration is append-only. A disable/remove operation creates
+      -- a new version rather than mutating or deleting a prior configuration.
+      CREATE TABLE IF NOT EXISTS source_config_versions (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        source_id TEXT NOT NULL,
+        connector_id TEXT NOT NULL,
+        connector_version TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('monitor', 'discover')),
+        label TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('enabled', 'disabled', 'removed')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS source_config_versions_current_idx ON source_config_versions(source_id, sequence DESC);
+
+      -- A completed refresh record is immutable. Failed/partial runs never
+      -- imply a listing is closed; CareerOps does not infer closure at all.
+      CREATE TABLE IF NOT EXISTS refresh_runs (
+        id TEXT PRIMARY KEY,
+        source_id TEXT,
+        source_config_version_id TEXT REFERENCES source_config_versions(id) ON DELETE RESTRICT,
+        connector_id TEXT NOT NULL,
+        connector_version TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('monitor', 'discover')),
+        status TEXT NOT NULL CHECK(status IN ('success', 'failed')),
+        started_at TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        listings_observed INTEGER NOT NULL CHECK(listings_observed >= 0),
+        snapshots_created INTEGER NOT NULL CHECK(snapshots_created >= 0),
+        unchanged_listings INTEGER NOT NULL CHECK(unchanged_listings >= 0),
+        request_count INTEGER NOT NULL CHECK(request_count >= 0),
+        complete_inventory INTEGER NOT NULL CHECK(complete_inventory IN (0, 1)),
+        error_code TEXT
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS refresh_runs_source_idx ON refresh_runs(source_id, completed_at DESC);
+
+      CREATE TABLE IF NOT EXISTS listing_identities (
+        identity_key TEXT PRIMARY KEY,
+        connector_id TEXT NOT NULL,
+        provider_scope TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS listing_observations (
+        id TEXT PRIMARY KEY,
+        refresh_run_id TEXT NOT NULL REFERENCES refresh_runs(id) ON DELETE RESTRICT,
+        identity_key TEXT NOT NULL REFERENCES listing_identities(identity_key) ON DELETE RESTRICT,
+        job_snapshot_id TEXT NOT NULL REFERENCES job_snapshots(id) ON DELETE RESTRICT,
+        content_hash TEXT NOT NULL,
+        parser_version TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        change_kind TEXT NOT NULL CHECK(change_kind IN ('new', 'changed', 'unchanged')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS listing_observations_identity_idx ON listing_observations(identity_key, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS listing_seen_events (
+        id TEXT PRIMARY KEY,
+        refresh_run_id TEXT NOT NULL REFERENCES refresh_runs(id) ON DELETE RESTRICT,
+        listing_observation_id TEXT NOT NULL REFERENCES listing_observations(id) ON DELETE RESTRICT,
+        identity_key TEXT NOT NULL REFERENCES listing_identities(identity_key) ON DELETE RESTRICT,
+        event_kind TEXT NOT NULL CHECK(event_kind IN ('new', 'changed', 'unchanged')),
+        seen_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS listing_seen_events_identity_idx ON listing_seen_events(identity_key, seen_at DESC);
+
       CREATE TABLE IF NOT EXISTS matches (
         id TEXT PRIMARY KEY,
         profile_version_id TEXT NOT NULL REFERENCES profile_versions(id) ON DELETE RESTRICT,
@@ -430,6 +506,46 @@ export class Ledger {
       BEFORE DELETE ON job_snapshots BEGIN
         SELECT RAISE(ABORT, 'job snapshots are immutable');
       END;
+      CREATE TRIGGER IF NOT EXISTS source_config_versions_no_update
+      BEFORE UPDATE ON source_config_versions BEGIN
+        SELECT RAISE(ABORT, 'source configuration versions are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS source_config_versions_no_delete
+      BEFORE DELETE ON source_config_versions BEGIN
+        SELECT RAISE(ABORT, 'source configuration versions are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS refresh_runs_no_update
+      BEFORE UPDATE ON refresh_runs BEGIN
+        SELECT RAISE(ABORT, 'refresh runs are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS refresh_runs_no_delete
+      BEFORE DELETE ON refresh_runs BEGIN
+        SELECT RAISE(ABORT, 'refresh runs are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_identities_no_update
+      BEFORE UPDATE ON listing_identities BEGIN
+        SELECT RAISE(ABORT, 'listing identities are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_identities_no_delete
+      BEFORE DELETE ON listing_identities BEGIN
+        SELECT RAISE(ABORT, 'listing identities are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_observations_no_update
+      BEFORE UPDATE ON listing_observations BEGIN
+        SELECT RAISE(ABORT, 'listing observations are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_observations_no_delete
+      BEFORE DELETE ON listing_observations BEGIN
+        SELECT RAISE(ABORT, 'listing observations are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_seen_events_no_update
+      BEFORE UPDATE ON listing_seen_events BEGIN
+        SELECT RAISE(ABORT, 'listing seen events are immutable');
+      END;
+      CREATE TRIGGER IF NOT EXISTS listing_seen_events_no_delete
+      BEFORE DELETE ON listing_seen_events BEGIN
+        SELECT RAISE(ABORT, 'listing seen events are immutable');
+      END;
       CREATE TRIGGER IF NOT EXISTS matches_no_update
       BEFORE UPDATE ON matches BEGIN
         SELECT RAISE(ABORT, 'matches are immutable');
@@ -502,7 +618,7 @@ export class Ledger {
       id: newId("audit"),
       eventType,
       createdAt,
-      details,
+      details: redactSensitiveDetails(details) as Record<string, unknown>,
     };
     this.db
       .prepare("INSERT INTO audit_events (id, event_type, created_at, details_json) VALUES (?, ?, ?, ?)")
@@ -528,6 +644,440 @@ export class Ledger {
         eventType: requiredString(record, "event_type", "audit event"),
         createdAt: requiredString(record, "created_at", "audit event"),
         details,
+      };
+    });
+  }
+
+  private configuredSourceFromRow(row: unknown): ConfiguredSource {
+    const record = asRow(row, "source configuration");
+    const connectorIdText = requiredString(record, "connector_id", "source configuration");
+    let connectorId: ConnectorId;
+    let config: PersistedConnectorConfig;
+    try {
+      connectorId = getConnector(connectorIdText).manifest.id;
+      config = validateConnectorConfig(connectorId, parseJson(requiredString(record, "config_json", "source configuration"), "source configuration"));
+    } catch {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger source configuration no longer matches a reviewed connector schema.");
+    }
+    const mode = requiredString(record, "mode", "source configuration");
+    const state = requiredString(record, "state", "source configuration");
+    if ((mode !== "monitor" && mode !== "discover") || (state !== "enabled" && state !== "disabled" && state !== "removed")) {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger source configuration has an invalid state.");
+    }
+    try {
+      assertConnectorMode(connectorId, mode);
+    } catch {
+      throw new CareerOpsError("LEDGER_CORRUPT", "Ledger source configuration selects an unsupported connector mode.");
+    }
+    return {
+      sourceId: requiredString(record, "source_id", "source configuration"),
+      versionId: requiredString(record, "id", "source configuration"),
+      connectorId,
+      connectorVersion: requiredString(record, "connector_version", "source configuration"),
+      mode,
+      label: requiredString(record, "label", "source configuration"),
+      config,
+      state,
+      createdAt: requiredString(record, "created_at", "source configuration"),
+    };
+  }
+
+  private sourceLabel(config: PersistedConnectorConfig, supplied: string | undefined): string {
+    if (supplied !== undefined) {
+      const label = cleanPlainText(supplied);
+      if (label.length === 0 || label.length > 120) {
+        throw new CareerOpsError("SOURCE_CONFIG_INVALID", "A source label must be 1–120 plain-text characters.");
+      }
+      return label;
+    }
+    switch (config.kind) {
+      case "greenhouse":
+        return config.companyLabel ?? `Greenhouse board ${config.boardToken}`;
+      case "lever":
+        return config.companyLabel ?? `Lever site ${config.site}`;
+      case "usajobs":
+        return "USAJOBS profile discovery";
+    }
+  }
+
+  private insertSourceConfigVersion(
+    sourceId: string,
+    connectorId: ConnectorId,
+    mode: ConnectorMode,
+    label: string,
+    config: PersistedConnectorConfig,
+    state: SourceState,
+    createdAt: string,
+  ): ConfiguredSource {
+    assertConnectorMode(connectorId, mode);
+    const connector = getConnector(connectorId);
+    const version: ConfiguredSource = {
+      sourceId,
+      versionId: newId("sourcecfg"),
+      connectorId,
+      connectorVersion: connector.manifest.version,
+      mode,
+      label,
+      config,
+      state,
+      createdAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO source_config_versions
+          (id, source_id, connector_id, connector_version, mode, label, config_json, state, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        version.versionId,
+        version.sourceId,
+        version.connectorId,
+        version.connectorVersion,
+        version.mode,
+        version.label,
+        JSON.stringify(version.config),
+        version.state,
+        version.createdAt,
+      );
+    return version;
+  }
+
+  /** Add a reviewed built-in source without making any network request. */
+  public addSource(input: { connectorId: ConnectorId; mode: ConnectorMode; label?: string; config: unknown }): ConfiguredSource {
+    const connector = getConnector(input.connectorId);
+    assertConnectorMode(connector.manifest.id, input.mode);
+    const config = validateConnectorConfig(connector.manifest.id, input.config);
+    const createdAt = nowIso();
+    const sourceId = newId("source");
+    const label = this.sourceLabel(config, input.label);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const targetKey = sourceConfigurationKey(config);
+      const duplicate = this.listSources(false).find((source) => sourceConfigurationKey(source.config) === targetKey);
+      if (duplicate !== undefined) {
+        throw new CareerOpsError(
+          "SOURCE_CONFIG_INVALID",
+          "A non-removed source already monitors that same reviewed provider target. Remove it before adding a replacement configuration.",
+          { connectorId: connector.manifest.id, existingSourceId: duplicate.sourceId },
+        );
+      }
+      const version = this.insertSourceConfigVersion(sourceId, connector.manifest.id, input.mode, label, config, "enabled", createdAt);
+      this.writeAudit("source.config_added", {
+        sourceId: version.sourceId,
+        sourceConfigVersionId: version.versionId,
+        connectorId: version.connectorId,
+        connectorVersion: version.connectorVersion,
+        mode: version.mode,
+        label: version.label,
+        config: sourceConfigSummary(version.config),
+      }, createdAt);
+      this.db.exec("COMMIT;");
+      return version;
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  /** Backward-friendly name for programmatic source configuration. */
+  public createSourceConfig(input: { connectorId: ConnectorId; mode: ConnectorMode; label?: string; config: unknown }): ConfiguredSource {
+    return this.addSource(input);
+  }
+
+  /** Current source state is the newest immutable version for each source ID. */
+  public listSources(includeRemoved = true): ConfiguredSource[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, source_id, connector_id, connector_version, mode, label, config_json, state, created_at
+         FROM source_config_versions ORDER BY sequence DESC`,
+      )
+      .all();
+    const current = new Map<string, ConfiguredSource>();
+    for (const row of rows) {
+      const source = this.configuredSourceFromRow(row);
+      if (!current.has(source.sourceId)) current.set(source.sourceId, source);
+    }
+    return [...current.values()]
+      .filter((source) => includeRemoved || source.state !== "removed")
+      .sort((left, right) => left.label.localeCompare(right.label) || left.sourceId.localeCompare(right.sourceId));
+  }
+
+  public getSource(sourceId: string): ConfiguredSource | undefined {
+    return this.listSources(true).find((source) => source.sourceId === sourceId);
+  }
+
+  public getSourceConfigVersion(versionId: string): ConfiguredSource | undefined {
+    const row = this.db.prepare(
+      `SELECT id, source_id, connector_id, connector_version, mode, label, config_json, state, created_at
+       FROM source_config_versions WHERE id = ?`,
+    ).get(versionId);
+    return isAbsentOptionalRow(row) ? undefined : this.configuredSourceFromRow(row);
+  }
+
+  private changeSourceState(sourceId: string, state: SourceState): ConfiguredSource {
+    const current = this.getSource(sourceId);
+    if (current === undefined) {
+      throw new CareerOpsError("SOURCE_CONFIG_NOT_FOUND", "No local configured source has that source ID.");
+    }
+    if (current.state === "removed") {
+      throw new CareerOpsError("SOURCE_CONFIG_NOT_FOUND", "That source was removed locally; add it again instead of reactivating historical configuration.");
+    }
+    if (current.state === state) return current;
+    const createdAt = nowIso();
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const version = this.insertSourceConfigVersion(
+        current.sourceId,
+        current.connectorId,
+        current.mode,
+        current.label,
+        current.config,
+        state,
+        createdAt,
+      );
+      this.writeAudit(state === "removed" ? "source.config_removed" : "source.config_state_changed", {
+        sourceId: version.sourceId,
+        sourceConfigVersionId: version.versionId,
+        connectorId: version.connectorId,
+        state: version.state,
+      }, createdAt);
+      this.db.exec("COMMIT;");
+      return version;
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public disableSource(sourceId: string): ConfiguredSource {
+    return this.changeSourceState(sourceId, "disabled");
+  }
+
+  public enableSource(sourceId: string): ConfiguredSource {
+    return this.changeSourceState(sourceId, "enabled");
+  }
+
+  /** Remove means deactivate via immutable state history, never erase provenance. */
+  public removeSource(sourceId: string): ConfiguredSource {
+    return this.changeSourceState(sourceId, "removed");
+  }
+
+  public createRefreshRun(input: Omit<SourceRefreshRun, "id"> & { id?: string }): SourceRefreshRun {
+    const nonNegative = [input.listingsObserved, input.snapshotsCreated, input.unchangedListings, input.requestCount];
+    if (nonNegative.some((value) => !Number.isInteger(value) || value < 0)) {
+      throw new CareerOpsError("LEDGER_CORRUPT", "A source refresh run has invalid local count metadata.");
+    }
+    if (input.status !== "success" && input.status !== "failed") {
+      throw new CareerOpsError("LEDGER_CORRUPT", "A source refresh run has an invalid local status.");
+    }
+    const connector = getConnector(input.connectorId);
+    assertConnectorMode(connector.manifest.id, input.mode);
+    if (input.sourceConfigVersionId !== undefined) {
+      const source = this.getSourceConfigVersion(input.sourceConfigVersionId);
+      if (source === undefined || source.sourceId !== input.sourceId || source.connectorId !== input.connectorId) {
+        throw new CareerOpsError("LEDGER_CORRUPT", "A source refresh run is not bound to its local source configuration version.");
+      }
+    }
+    const requestedId = input.id;
+    if (requestedId !== undefined && !/^refresh_[0-9a-f-]{36}$/u.test(requestedId)) {
+      throw new CareerOpsError("LEDGER_CORRUPT", "A source refresh run has an invalid local ID.");
+    }
+    const run: SourceRefreshRun = { ...input, id: requestedId ?? newId("refresh") };
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO refresh_runs
+            (id, source_id, source_config_version_id, connector_id, connector_version, mode, status, started_at, completed_at, listings_observed, snapshots_created, unchanged_listings, request_count, complete_inventory, error_code)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          run.id,
+          run.sourceId ?? null,
+          run.sourceConfigVersionId ?? null,
+          run.connectorId,
+          run.connectorVersion,
+          run.mode,
+          run.status,
+          run.startedAt,
+          run.completedAt,
+          run.listingsObserved,
+          run.snapshotsCreated,
+          run.unchangedListings,
+          run.requestCount,
+          run.completeInventory ? 1 : 0,
+          run.errorCode ?? null,
+        );
+      this.writeAudit("source.refresh_completed", {
+        refreshRunId: run.id,
+        ...(run.sourceId === undefined ? {} : { sourceId: run.sourceId }),
+        ...(run.sourceConfigVersionId === undefined ? {} : { sourceConfigVersionId: run.sourceConfigVersionId }),
+        connectorId: run.connectorId,
+        connectorVersion: run.connectorVersion,
+        mode: run.mode,
+        status: run.status,
+        listingsObserved: run.listingsObserved,
+        snapshotsCreated: run.snapshotsCreated,
+        unchangedListings: run.unchangedListings,
+        requestCount: run.requestCount,
+        completeInventory: run.completeInventory,
+        ...(run.errorCode === undefined ? {} : { errorCode: run.errorCode }),
+      }, run.completedAt);
+      this.db.exec("COMMIT;");
+      return run;
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getRefreshRuns(sourceId?: string, limit = 100): SourceRefreshRun[] {
+    const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(1_000, Math.floor(limit))) : 100;
+    const rows = sourceId === undefined
+      ? this.db.prepare(
+          `SELECT id, source_id, source_config_version_id, connector_id, connector_version, mode, status, started_at, completed_at, listings_observed, snapshots_created, unchanged_listings, request_count, complete_inventory, error_code
+           FROM refresh_runs ORDER BY completed_at DESC, id DESC LIMIT ?`,
+        ).all(safeLimit)
+      : this.db.prepare(
+          `SELECT id, source_id, source_config_version_id, connector_id, connector_version, mode, status, started_at, completed_at, listings_observed, snapshots_created, unchanged_listings, request_count, complete_inventory, error_code
+           FROM refresh_runs WHERE source_id = ? ORDER BY completed_at DESC, id DESC LIMIT ?`,
+        ).all(sourceId, safeLimit);
+    return rows.map((row) => {
+      const record = asRow(row, "refresh run");
+      const connectorIdText = requiredString(record, "connector_id", "refresh run");
+      let connectorId: ConnectorId;
+      try {
+        connectorId = getConnector(connectorIdText).manifest.id;
+      } catch {
+        throw new CareerOpsError("LEDGER_CORRUPT", "Ledger refresh run references an unknown connector.");
+      }
+      const mode = requiredString(record, "mode", "refresh run");
+      const status = requiredString(record, "status", "refresh run");
+      if ((mode !== "monitor" && mode !== "discover") || (status !== "success" && status !== "failed")) {
+        throw new CareerOpsError("LEDGER_CORRUPT", "Ledger refresh run has an invalid state.");
+      }
+      const optionalString = (key: string): string | undefined => typeof record[key] === "string" ? record[key] as string : undefined;
+      const sourceIdValue = optionalString("source_id");
+      const sourceConfigVersionId = optionalString("source_config_version_id");
+      const errorCode = optionalString("error_code");
+      const run: SourceRefreshRun = {
+        id: requiredString(record, "id", "refresh run"),
+        connectorId,
+        connectorVersion: requiredString(record, "connector_version", "refresh run"),
+        mode,
+        status,
+        startedAt: requiredString(record, "started_at", "refresh run"),
+        completedAt: requiredString(record, "completed_at", "refresh run"),
+        listingsObserved: requiredNumber(record, "listings_observed", "refresh run"),
+        snapshotsCreated: requiredNumber(record, "snapshots_created", "refresh run"),
+        unchangedListings: requiredNumber(record, "unchanged_listings", "refresh run"),
+        requestCount: requiredNumber(record, "request_count", "refresh run"),
+        completeInventory: requiredNumber(record, "complete_inventory", "refresh run") === 1,
+      };
+      if (sourceIdValue !== undefined) run.sourceId = sourceIdValue;
+      if (sourceConfigVersionId !== undefined) run.sourceConfigVersionId = sourceConfigVersionId;
+      if (errorCode !== undefined) run.errorCode = errorCode;
+      return run;
+    });
+  }
+
+  /** Append an observation/seen event while retaining strict provider identity. */
+  public recordListingObservations(refreshRunId: string, entries: readonly ListingObservationInput[]): ListingObservation[] {
+    const createdAt = nowIso();
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const identityInsert = this.db.prepare(
+        `INSERT INTO listing_identities (identity_key, connector_id, provider_scope, external_id, created_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT(identity_key) DO NOTHING`,
+      );
+      const identityRead = this.db.prepare(
+        "SELECT connector_id, provider_scope, external_id FROM listing_identities WHERE identity_key = ?",
+      );
+      const observationInsert = this.db.prepare(
+        `INSERT INTO listing_observations
+          (id, refresh_run_id, identity_key, job_snapshot_id, content_hash, parser_version, observed_at, change_kind, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const seenInsert = this.db.prepare(
+        `INSERT INTO listing_seen_events (id, refresh_run_id, listing_observation_id, identity_key, event_kind, seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      const observations: ListingObservation[] = [];
+      for (const entry of entries) {
+        if (
+          entry.identityKey.length === 0 || entry.identityKey.length > 400 || entry.providerScope.length === 0 || entry.providerScope.length > 200 ||
+          entry.externalId.length === 0 || entry.externalId.length > 200 || entry.jobSnapshotId.length === 0 ||
+          !/^[0-9a-f]{64}$/u.test(entry.contentHash) || entry.parserVersion.length === 0 || entry.parserVersion.length > 100 ||
+          (entry.changeKind !== "new" && entry.changeKind !== "changed" && entry.changeKind !== "unchanged")
+        ) {
+          throw new CareerOpsError("LEDGER_CORRUPT", "A listing observation has invalid local provenance fields.");
+        }
+        identityInsert.run(entry.identityKey, entry.connectorId, entry.providerScope, entry.externalId, createdAt);
+        const identity = asRow(identityRead.get(entry.identityKey), "listing identity");
+        if (
+          requiredString(identity, "connector_id", "listing identity") !== entry.connectorId ||
+          requiredString(identity, "provider_scope", "listing identity") !== entry.providerScope ||
+          requiredString(identity, "external_id", "listing identity") !== entry.externalId
+        ) {
+          throw new CareerOpsError("LEDGER_CORRUPT", "A listing identity conflicts with prior immutable provenance.");
+        }
+        const observation: ListingObservation = { id: newId("observation"), refreshRunId, ...entry };
+        observationInsert.run(
+          observation.id,
+          observation.refreshRunId,
+          observation.identityKey,
+          observation.jobSnapshotId,
+          observation.contentHash,
+          observation.parserVersion,
+          observation.observedAt,
+          observation.changeKind,
+          createdAt,
+        );
+        seenInsert.run(newId("seen"), observation.refreshRunId, observation.id, observation.identityKey, observation.changeKind, observation.observedAt);
+        observations.push(observation);
+      }
+      this.db.exec("COMMIT;");
+      return observations;
+    } catch (cause) {
+      this.db.exec("ROLLBACK;");
+      throw cause;
+    }
+  }
+
+  public getListingObservations(identityKey: string, limit = 100): ListingObservation[] {
+    const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(1_000, Math.floor(limit))) : 100;
+    const rows = this.db.prepare(
+      `SELECT observations.id, observations.refresh_run_id, observations.identity_key, observations.job_snapshot_id,
+              observations.content_hash, observations.parser_version, observations.observed_at, observations.change_kind,
+              identities.connector_id, identities.provider_scope, identities.external_id
+       FROM listing_observations AS observations
+       JOIN listing_identities AS identities ON identities.identity_key = observations.identity_key
+       WHERE observations.identity_key = ? ORDER BY observations.created_at DESC, observations.id DESC LIMIT ?`,
+    ).all(identityKey, safeLimit);
+    return rows.map((row) => {
+      const record = asRow(row, "listing observation");
+      const changeKind = requiredString(record, "change_kind", "listing observation");
+      if (changeKind !== "new" && changeKind !== "changed" && changeKind !== "unchanged") {
+        throw new CareerOpsError("LEDGER_CORRUPT", "Ledger listing observation has an invalid change kind.");
+      }
+      let connectorId: ConnectorId;
+      try {
+        connectorId = getConnector(requiredString(record, "connector_id", "listing identity")).manifest.id;
+      } catch {
+        throw new CareerOpsError("LEDGER_CORRUPT", "Ledger listing observation references an unknown connector.");
+      }
+      return {
+        id: requiredString(record, "id", "listing observation"),
+        refreshRunId: requiredString(record, "refresh_run_id", "listing observation"),
+        identityKey: requiredString(record, "identity_key", "listing observation"),
+        connectorId,
+        providerScope: requiredString(record, "provider_scope", "listing identity"),
+        externalId: requiredString(record, "external_id", "listing identity"),
+        jobSnapshotId: requiredString(record, "job_snapshot_id", "listing observation"),
+        contentHash: requiredString(record, "content_hash", "listing observation"),
+        parserVersion: requiredString(record, "parser_version", "listing observation"),
+        observedAt: requiredString(record, "observed_at", "listing observation"),
+        changeKind,
       };
     });
   }

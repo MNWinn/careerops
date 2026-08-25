@@ -128,9 +128,12 @@ export function renderApplicationPacket(packet: ApplicationPacket): string {
   const job = packet.job;
   const evidence = packet.evidenceUsed.map((card) => `${card.claim} — source: ${card.source}; tags: ${card.tags.join(", ")}`);
   const sourceUrl = job.source.sourceUrl ?? job.source.sourceKey;
+  const sourceFormBoundary = job.source.type === "greenhouse-public-api"
+    ? "This eligible researched Greenhouse packet may be inspected against the documented public form schema and prepared as a local consent-bound artifact; any future transmission would require explicit per-application consent, but CareerOps never accepts the employer key required for Greenhouse POST."
+    : "This source has no CareerOps form-review or submission capability. Review and apply only through the original provider/employer flow after your own explicit per-application consent; CareerOps does not use source credentials, browser automation, or undocumented endpoints.";
   const safetyNotice = [
     "No application was sent. CareerOps does not collect credentials, automate browser logins, bypass CAPTCHA/MFA, or submit forms.",
-    "Eligible researched Greenhouse packets can be inspected against the documented public form schema and prepared as local consent-bound artifacts; any future transmission would require explicit per-application consent, but CareerOps never accepts the employer key required for Greenhouse POST.",
+    sourceFormBoundary,
   ];
   const limitedNotice = packet.draftLimited
     ? [
@@ -157,6 +160,7 @@ export function renderApplicationPacket(packet: ApplicationPacket): string {
     `- **Company:** ${escapeMarkdown(job.company)}`,
     `- **Location classification:** ${escapeMarkdown(job.location)} (${job.country})`,
     `- **Source:** <${sourceUrl}>`,
+    ...(job.source.attribution === undefined ? [] : [`- **Attribution:** ${escapeMarkdown(job.source.attribution)}`]),
     `- **Freshness:** ${job.source.freshness}; fetched ${job.source.fetchedAt}`,
     `- **Extractable role detail:** ${job.source.detailed ? "yes" : "no"}`,
     `- **Snapshot ID:** ${packet.jobSnapshotId}`,
