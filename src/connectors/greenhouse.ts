@@ -17,7 +17,10 @@ import type {
   SourceConnector,
 } from "./types.js";
 
-const MAX_GREENHOUSE_BOARD_RESPONSE_BYTES = 1_000_000;
+// Some established public boards (for example, Stripe) include enough public
+// job-description content to exceed 1 MB. Keep a finite, conservative ceiling
+// that admits those boards without making response handling unbounded.
+const MAX_GREENHOUSE_BOARD_RESPONSE_BYTES = 5_000_000;
 const MAX_GREENHOUSE_LISTINGS = 5_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

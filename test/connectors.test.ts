@@ -4,7 +4,7 @@ import test from "node:test";
 
 import * as publicApi from "../src/index.js";
 import { parseCliArgs } from "../src/cli.js";
-import { greenhouseBoardRequest, greenhouseConnector } from "../src/connectors/greenhouse.js";
+import { fetchGreenhouseBoard, greenhouseBoardRequest, greenhouseConnector } from "../src/connectors/greenhouse.js";
 import { createConnectorTransport } from "../src/connectors/http.js";
 import { fetchLeverPostings, leverConnector, normalizeLeverPostings } from "../src/connectors/lever.js";
 import { connectorRegistry, listConnectorManifests } from "../src/connectors/registry.js";
@@ -201,6 +201,10 @@ test("host transport rejects query/header escape attempts before calling fetch",
     () => transport.getJson({ ...request, url: ported.toString() }),
     (error: unknown) => error instanceof CareerOpsError && error.code === "GREENHOUSE_FETCH_FAILED",
   );
+  await assert.rejects(
+    () => transport.getJson({ ...request, maxResponseBytes: 5_000_001 }),
+    (error: unknown) => error instanceof CareerOpsError && error.code === "GREENHOUSE_FETCH_FAILED",
+  );
   assert.equal(calls, 0);
 
   let usaCalls = 0;
@@ -224,6 +228,21 @@ test("host transport rejects query/header escape attempts before calling fetch",
     (error: unknown) => error instanceof CareerOpsError && error.code === "USAJOBS_FETCH_FAILED",
   );
   assert.equal(usaCalls, 0, "a non-default port is rejected before USAJOBS headers can be sent");
+});
+
+test("Greenhouse accepts a bounded large public-board response", async () => {
+  const payload = {
+    jobs: [{
+      id: 42,
+      title: "Large Public Board Job",
+      content: "x".repeat(4_500_000),
+    }],
+  };
+  assert.equal(greenhouseBoardRequest("stripe").maxResponseBytes, 5_000_000);
+  await assert.doesNotReject(() => fetchGreenhouseBoard(
+    "stripe",
+    (async () => jsonResponse(payload)) as typeof fetch,
+  ));
 });
 
 test("Lever public postings use fixed pagination and retain only verified-US records", async () => {

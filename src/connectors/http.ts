@@ -3,6 +3,12 @@
 import { CareerOpsError } from "../errors.js";
 import type { ConnectorId, ConnectorTransport, RegisteredGetRequest, UsaJobsRuntimeCredentials } from "./types.js";
 
+// Every reviewed connector selects its own smaller response policy, while this
+// transport-level ceiling prevents a registry entry from becoming unbounded.
+// Five MB admits established content-rich public boards without permitting
+// arbitrary large downloads.
+const MAX_REGISTERED_RESPONSE_BYTES = 5_000_000;
+
 const ALLOWED_HOSTS: Readonly<Record<ConnectorId, readonly string[]>> = {
   "greenhouse.public-board.v1": ["boards-api.greenhouse.io"],
   "lever.public-postings.v1": ["api.lever.co", "api.eu.lever.co"],
@@ -73,7 +79,7 @@ function validateRequest(request: RegisteredGetRequest): URL {
   if (!isExpectedStaticRoute(request, url) || !hasOnlyStaticHeaders(request)) {
     throw new CareerOpsError(request.failure.code, request.failure.responseMessage, request.failure.safeDetails);
   }
-  if (!Number.isInteger(request.maxResponseBytes) || request.maxResponseBytes < 1 || request.maxResponseBytes > 2_000_000) {
+  if (!Number.isInteger(request.maxResponseBytes) || request.maxResponseBytes < 1 || request.maxResponseBytes > MAX_REGISTERED_RESPONSE_BYTES) {
     throw new CareerOpsError(request.failure.code, request.failure.responseMessage, request.failure.safeDetails);
   }
   if (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 60_000) {
